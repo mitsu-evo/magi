@@ -2,6 +2,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { DEFAULT_ENV_FILE } from "../../src/core/config.js";
+import { DEFAULT_TIMEOUT_MS } from "../../src/core/engine.js";
 import { loadEnvFileInto } from "../../src/core/envfile.js";
 import { UNITS } from "../../src/core/types.js";
 import type { UnitConfig, UnitId } from "../../src/core/types.js";
@@ -22,9 +23,11 @@ const UNIT_LABEL: Record<UnitId, string> = {
 
 let secretStorage: vscode.SecretStorage | undefined;
 let outputChannel: vscode.OutputChannel | undefined;
+let globalState: vscode.Memento | undefined;
 
 export function activate(context: vscode.ExtensionContext): void {
   secretStorage = context.secrets;
+  globalState = context.globalState;
   const channel = vscode.window.createOutputChannel("MAGI");
   outputChannel = channel;
   context.subscriptions.push(channel);
@@ -49,11 +52,40 @@ export function activate(context: vscode.ExtensionContext): void {
   register("magi.veto", () => runVeto(channel));
   register("magi.setApiKey", () => runSetApiKey());
   register("magi.importEnvFile", () => runImportEnvFile(channel));
+  register("magi.openHistory", () => runOpenHistory());
+  register("magi.showOutput", async () => channel.show());
+
+  // Status bar entry point (click -> command menu). Not in the palette.
+  const statusItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
+  statusItem.text = "$(megaphone) MAGI";
+  statusItem.tooltip = "MAGI System — 相談 / 立案 / 審査 / 否決 (クリックでメニュー)";
+  statusItem.command = "magi.menu";
+  statusItem.show();
+  context.subscriptions.push(statusItem);
+  context.subscriptions.push(
+    vscode.commands.registerCommand("magi.menu", async () => {
+      const choice = await vscode.window.showQuickPick(
+        [
+          { label: "$(comment-discussion) 相談 (consult)", command: "magi.consult" },
+          { label: "$(lightbulb) 立案 (plan)", command: "magi.plan" },
+          { label: "$(checklist) 審査 (review)", command: "magi.review" },
+          { label: "$(shield) 否決チェック (veto)", command: "magi.veto" },
+          { label: "$(history) 履歴を開く", command: "magi.openHistory" },
+          { label: "$(gear) APIキーを設定", command: "magi.setApiKey" },
+        ],
+        { placeHolder: "MAGIコマンドを選択" },
+      );
+      if (choice) {
+        await vscode.commands.executeCommand(choice.command);
+      }
+    }),
+  );
 }
 
 export function deactivate(): void {
   secretStorage = undefined;
   outputChannel = undefined;
+  globalState = undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -125,13 +157,96 @@ async function askContext(configs: Record<UnitId, UnitConfig>): Promise<string> 
   return "";
 }
 
-async function askInput(prompt: string): Promise<string | undefined> {
+async function askInput(prompt: string) {
   return vscode.window.showInputBox({ prompt, ignoreFocusOut: true });
 }
 
-async function openMarkdown(content: string): Promise<void> {
-  const doc = await vscode.workspace.openTextDocument({ content, language: "markdown" });
+function numSetting(name: string, fallback: number): number {
+  const value = settings().get<number>(name);
+  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+
+function timeoutMs(): number {
+  return Math.min(600_000, Math.max(10_000, numSetting("timeoutMs", DEFAULT_TIMEOUT_MS)));
+}
+
+// ---------------------------------------------------------------------------
+// output / history
+// ---------------------------------------------------------------------------
+
+interface HistoryEntry {
+  date: string;
+  mode: string;
+  title: string;
+  markdown: string;
+}
+
+function historyEnabled(): boolean {
+  return settings().get<boolean>("historyEnabled") ?? true;
+}
+
+function loadHistory(): HistoryEntry[] {
+  return globalState?.get<HistoryEntry[]>("magi.history") ?? [];
+}
+
+async function appendHistory(mode: string, title: string, markdown: string): Promise<void> {
+  if (!globalState || !historyEnabled()) {
+    return;
+  }
+  const limit = numSetting("historyLimit", 20);
+  const entry: HistoryEntry = {
+    date: new Date().toISOString(),
+    mode,
+    title,
+    markdown,
+  };
+  await globalState.update("magi.history", [entry, ...loadHistory()].slice(0, limit));
+}
+
+/** Opens the result as an untitled doc (default) or as a file under .magi/ */
+async function openResult(mode: string, title: string, markdown: string): Promise<void> {
+  await appendHistory(mode, title, markdown);
+
+  let doc: vscode.TextDocument;
+  const folders = vscode.workspace.workspaceFolders ?? [];
+  if ((settings().get<boolean>("saveResultsToWorkspace") ?? false) && folders.length > 0) {
+    const dir = path.join(folders[0]!.uri.fsPath, ".magi");
+    await fs.mkdir(dir, { recursive: true });
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+    const file = path.join(dir, `${stamp}-${mode}.md`);
+    await fs.writeFile(file, markdown, "utf-8");
+    doc = await vscode.workspace.openTextDocument(file);
+  } else {
+    doc = await vscode.workspace.openTextDocument({ content: markdown, language: "markdown" });
+  }
   await vscode.window.showTextDocument(doc, { preview: false });
+
+  if (settings().get<boolean>("openPreview") ?? false) {
+    await vscode.commands.executeCommand("markdown.showPreview", doc.uri);
+  }
+}
+
+async function runOpenHistory(): Promise<void> {
+  const history = loadHistory();
+  if (history.length === 0) {
+    await vscode.window.showInformationMessage("MAGI: 履歴はまだありません。");
+    return;
+  }
+  const choice = await vscode.window.showQuickPick(
+    history.map((entry, index) => ({
+      label: `$(history) ${entry.mode} — ${entry.title.slice(0, 60)}`,
+      detail: `${entry.date}${index === 0 ? "（最新）" : ""}`,
+      entry,
+    })),
+    { placeHolder: "開く履歴を選択（新しい順）" },
+  );
+  if (!choice) {
+    return;
+  }
+  await vscode.window.showTextDocument(
+    await vscode.workspace.openTextDocument({ content: choice.entry.markdown, language: "markdown" }),
+    { preview: false },
+  );
 }
 
 async function withMagiProgress<T>(title: string, task: () => Promise<T>): Promise<T> {
@@ -168,12 +283,12 @@ async function runConsult(channel: vscode.OutputChannel): Promise<void> {
   const result = await withMagiProgress(
     `MAGI: 3ユニットが審議中... (送信先: ${destinationSummary(configs)})`,
     async () => {
-      const r = await magiConsult(configs, topic, context);
+      const r = await magiConsult(configs, topic, context, { timeoutMs: timeoutMs() });
       channel.appendLine(`[consult] topic=${topic.length}chars -> synthesis=${String(r.synthesis.summary ?? "").length}chars`);
       return r;
     },
   );
-  await openMarkdown(renderConsult(result));
+  await openResult("consult", topic, renderConsult(result));
 }
 
 async function runPlan(channel: vscode.OutputChannel): Promise<void> {
@@ -186,12 +301,12 @@ async function runPlan(channel: vscode.OutputChannel): Promise<void> {
   const result = await withMagiProgress(
     `MAGI: 3ユニットがプランを作成中... (送信先: ${destinationSummary(configs)})`,
     async () => {
-      const r = await magiPlan(configs, topic, context);
+      const r = await magiPlan(configs, topic, context, { timeoutMs: timeoutMs() });
       channel.appendLine(`[plan] topic=${topic.length}chars -> ${r.plans.length} plans`);
       return r;
     },
   );
-  await openMarkdown(renderPlan(result));
+  await openResult("plan", topic, renderPlan(result));
 }
 
 async function runReview(channel: vscode.OutputChannel): Promise<void> {
@@ -207,12 +322,16 @@ async function runReview(channel: vscode.OutputChannel): Promise<void> {
   const result = await withMagiProgress(
     `MAGI: 3ユニットが審査中... (送信先: ${destinationSummary(configs)})`,
     async () => {
-      const r = await magiReview(configs, subject, focus);
+      const r = await magiReview(configs, subject, focus, { timeoutMs: timeoutMs() });
       channel.appendLine(`[review] subject=${subject.length}chars -> ${r.overall} (${r.totalFindings} findings)`);
       return r;
     },
   );
-  await openMarkdown(renderReview(result));
+  await openResult(
+    "review",
+    subject.slice(0, 60),
+    renderReview(result, { minSeverity: settings().get<string>("reviewMinSeverity") ?? "low" }),
+  );
   if (result.overall === "critical") {
     await vscode.window.showWarningMessage(
       `MAGI審査: CRITICAL — 指摘 ${result.totalFindings} 件。詳細は出力されたMarkdownを確認してください。`,
@@ -230,12 +349,12 @@ async function runVeto(channel: vscode.OutputChannel): Promise<void> {
   const result = await withMagiProgress(
     `MAGI: 3ユニットが採決中... (送信先: ${destinationSummary(configs)})`,
     async () => {
-      const r = await magiVeto(configs, action, context);
+      const r = await magiVeto(configs, action, context, { timeoutMs: timeoutMs() });
       channel.appendLine(`[veto] action=${action.length}chars -> ${r.verdict}`);
       return r;
     },
   );
-  await openMarkdown(renderVeto(result));
+  await openResult("veto", action.slice(0, 60), renderVeto(result));
   if (result.verdict.startsWith("REJECT")) {
     const reasons = Object.entries(result.votes)
       .filter(([, v]) => v.vote === "REJECT")

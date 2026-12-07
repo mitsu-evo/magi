@@ -112,7 +112,21 @@ const SEVERITY_MARK: Record<string, string> = {
   low: "🟢",
 };
 
-export function renderReview(result: ReviewResult): string {
+const SEVERITY_RANK: Record<string, number> = {
+  high: 0,
+  medium: 1,
+  low: 2,
+};
+
+function severityOf(finding: Record<string, unknown>): number {
+  return SEVERITY_RANK[String(finding.severity ?? "low")] ?? 3;
+}
+
+export function renderReview(
+  result: ReviewResult,
+  options: { minSeverity?: string } = {},
+): string {
+  const minRank = SEVERITY_RANK[String(options.minSeverity ?? "low")] ?? 2;
   const banner =
     result.overall === "critical" ? "🚨 **CRITICAL**" : result.overall === "issues" ? "⚠️ **ISSUES**" : "✅ **OK**";
   const parts = [
@@ -126,13 +140,16 @@ export function renderReview(result: ReviewResult): string {
   for (const unit of result.units) {
     parts.push(`## ${UNIT_LABEL[unit.unit]} — \`${unit.model}\``);
     parts.push("");
-    const findings = Array.isArray(unit.result.findings) ? unit.result.findings : [];
+    const findings = (Array.isArray(unit.result.findings) ? unit.result.findings : [])
+      .map((finding) => finding as Record<string, unknown>)
+      .filter((finding) => severityOf(finding) <= minRank)
+      .sort((a, b) => severityOf(a) - severityOf(b));
     if (findings.length === 0) {
       parts.push(unit.result.error ? `> ⚠️ 呼び出し失敗: ${unit.result.error}` : "指摘なし。");
       parts.push("");
       continue;
     }
-    for (const finding of findings as Array<Record<string, unknown>>) {
+    for (const finding of findings) {
       const severity = String(finding.severity ?? "low");
       const mark = SEVERITY_MARK[severity] ?? "⚪";
       parts.push(`### ${mark} [${severity}] ${String(finding.title ?? "(無題)")}`);

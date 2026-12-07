@@ -19,7 +19,8 @@ export {
   PLAN_SYSTEM_EXTRA,
   PLAN_USER_SUFFIX,
 } from "./core/prompts.js";
-export { magiConsult, magiPlan, magiReview, magiVeto } from "./core/engine.js";
+export { magiConsult, magiPlan, magiReview, magiVeto, DEFAULT_TIMEOUT_MS } from "./core/engine.js";
+export type { MagiCallOptions } from "./core/engine.js";
 export { normalizeVoteResult, vetoDecision, VOTE_VALUES } from "./core/veto.js";
 export type { VoteValue, UnitVote, Votes } from "./core/veto.js";
 export { aggregateReview } from "./core/review.js";

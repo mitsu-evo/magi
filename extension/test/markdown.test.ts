@@ -128,6 +128,48 @@ describe("renderReview", () => {
   });
 });
 
+describe("renderReview severity sort/filter", () => {
+  const unsorted: ReviewResult = {
+    mode: "review",
+    overall: "issues",
+    totalFindings: 3,
+    units: [
+      {
+        unit: "MELCHIOR",
+        model: "m1",
+        result: {
+          findings: [
+            { severity: "low", title: "L" },
+            { severity: "high", title: "H" },
+            { severity: "medium", title: "M" },
+          ],
+          overall: "issues",
+        },
+      },
+    ],
+  };
+
+  it("sorts findings high -> medium -> low within a unit", () => {
+    const md = renderReview(unsorted);
+    expect(md.indexOf("[high] H")).toBeLessThan(md.indexOf("[medium] M"));
+    expect(md.indexOf("[medium] M")).toBeLessThan(md.indexOf("[low] L"));
+  });
+
+  it("filters findings below minSeverity (finding #8 detail tuning)", () => {
+    const md = renderReview(unsorted, { minSeverity: "medium" });
+    expect(md).toContain("[high] H");
+    expect(md).toContain("[medium] M");
+    expect(md).not.toContain("[low] L");
+  });
+
+  it("keeps everything at the default minSeverity low", () => {
+    const md = renderReview(unsorted, { minSeverity: "low" });
+    expect(md).toContain("[high] H");
+    expect(md).toContain("[medium] M");
+    expect(md).toContain("[low] L");
+  });
+});
+
 describe("renderVeto", () => {
   it("renders verdict banner, vote table and veto note", () => {
     const md = renderVeto(vetoResult);

@@ -2,7 +2,7 @@
   "name": "magi-system",
   "displayName": "MAGI System",
   "description": "MAGI 3-unit deliberation (consult / plan / review / veto) inside VS Code",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "endre",
   "private": true,
   "license": "MIT",
@@ -44,15 +44,97 @@
         "command": "magi.importEnvFile",
         "title": "MAGI: .env.local からAPIキーを取り込む",
         "category": "MAGI"
+      },
+      {
+        "command": "magi.openHistory",
+        "title": "MAGI: 履歴を開く",
+        "category": "MAGI"
+      },
+      {
+        "command": "magi.showOutput",
+        "title": "MAGI: 出力ログを表示",
+        "category": "MAGI"
       }
     ],
+    "keybindings": [
+      {
+        "command": "magi.consult",
+        "key": "ctrl+alt+c",
+        "when": "editorTextFocus"
+      },
+      {
+        "command": "magi.plan",
+        "key": "ctrl+alt+p",
+        "when": "editorTextFocus"
+      },
+      {
+        "command": "magi.review",
+        "key": "ctrl+alt+r",
+        "when": "editorTextFocus"
+      }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "magi.consult",
+          "group": "MAGI@1"
+        },
+        {
+          "command": "magi.plan",
+          "group": "MAGI@2"
+        },
+        {
+          "command": "magi.review",
+          "group": "MAGI@3"
+        },
+        {
+          "command": "magi.veto",
+          "group": "MAGI@4"
+        }
+      ]
+    },
     "configuration": {
       "title": "MAGI",
       "properties": {
         "magi.envFile": {
           "type": "string",
           "default": "C:\\AI\\MAGI-System\\.env.local",
-          "description": "共有 .env.local のパス（ENV変数より優先度が低いフォールバック）"
+          "description": "共有 .env.local のパス（ENV変数より優先度が低いフォールバック）。${workspaceFolder} と相対パス（ワークスペース基準）が使用可"
+        },
+        "magi.timeoutMs": {
+          "type": "number",
+          "default": 180000,
+          "minimum": 10000,
+          "maximum": 600000,
+          "description": "1ユニットあたりのAPI呼び出しタイムアウト(ミリ秒)"
+        },
+        "magi.openPreview": {
+          "type": "boolean",
+          "default": false,
+          "description": "結果を開いた後に自動でMarkdownプレビューも表示する"
+        },
+        "magi.saveResultsToWorkspace": {
+          "type": "boolean",
+          "default": false,
+          "description": "結果をUntitledではなくワークスペース内 .magi/ フォルダにファイル保存して開く"
+        },
+        "magi.historyEnabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "結果を履歴（グローバルState）に保存する（MAGI: 履歴を開く で再表示）"
+        },
+        "magi.historyLimit": {
+          "type": "number",
+          "default": 20,
+          "minimum": 5,
+          "maximum": 100,
+          "description": "履歴に保持する最大件数"
+        },
+        "magi.reviewMinSeverity": {
+          "type": "string",
+          "enum": ["low", "medium", "high"],
+          "default": "low",
+          "description": "審査レポートに表示する最低severity（それより低い指摘を非表示にする）"
         },
         "magi.melchior.baseUrl": {
           "type": "string",

@@ -16,6 +16,9 @@ interface TestState {
   progressTitles: string[];
   warningAnswer: string | undefined;
   logLines: string[];
+  execCommands: Array<{ id: string; args: unknown[] }>;
+  workspaceFolders: Array<{ uri: { fsPath: string } }>;
+  globalStateMap: Record<string, unknown>;
 }
 
 const state: TestState = vi.hoisted(() => ({
@@ -34,51 +37,94 @@ const state: TestState = vi.hoisted(() => ({
   progressTitles: [],
   warningAnswer: undefined,
   logLines: [],
+  execCommands: [] as Array<{ id: string; args: unknown[] }>,
+  workspaceFolders: [] as Array<{ uri: { fsPath: string } }>,
+  globalStateMap: {} as Record<string, unknown>,
 }));
 
-vi.mock("vscode", () => ({
+vi.mock("vscode", () => {
+  const statusBarItems: Array<Record<string, unknown>> = [];
+  return {
   window: {
     get activeTextEditor() {
       return state.activeEditor;
     },
-    createOutputChannel: () => ({ appendLine: () => {}, show: () => {} }),
-    showInputBox: async () => state.inputAnswer,
-    showQuickPick: async () => state.quickPickAnswer,
-    showTextDocument: async () => ({}),
-    showErrorMessage: async (message: string, options?: unknown) => {
-      state.errors.push({ message, options });
-      return undefined;
-    },
-    showWarningMessage: async (message: string, options?: unknown) => {
-      state.warnings.push({ message, options });
-      return state.warningAnswer;
-    },
-    showInformationMessage: async (message: string) => {
-      state.infos.push({ message });
-      return undefined;
-    },
-    withProgress: async (options: { title: string }, task: (p: unknown) => Promise<unknown>) => {
-      state.progressTitles.push(options.title);
-      return task({ report: () => {} });
-    },
-  },
-  workspace: {
-    getConfiguration: () => ({
-      get: <T>(section: string) => state.settings[section] as T,
+    createOutputChannel: () => ({
+      appendLine: (line: string) => state.logLines.push(line),
+      show: () => {},
     }),
-    openTextDocument: async (options: { content: string; language: string }) => {
-      state.openedDocs.push(options);
-      return { uri: "untitled:untitled-1" };
+      showInputBox: async () => state.inputAnswer,
+      showQuickPick: async () => state.quickPickAnswer,
+      showTextDocument: async () => ({}),
+      showErrorMessage: async (message: string, options?: unknown) => {
+        state.errors.push({ message, options });
+        return undefined;
+      },
+      showWarningMessage: async (message: string, options?: unknown) => {
+        state.warnings.push({ message, options });
+        return state.warningAnswer;
+      },
+      showInformationMessage: async (message: string) => {
+        state.infos.push({ message });
+        return undefined;
+      },
+      createStatusBarItem: (alignment: unknown, priority: number) => {
+        const item = { alignment, priority, text: "", tooltip: "", command: "", shown: false };
+        statusBarItems.push(item);
+        return {
+          get text() {
+            return item.text;
+          },
+          set text(value: string) {
+            item.text = value;
+          },
+          set tooltip(value: string) {
+            item.tooltip = value;
+          },
+          set command(value: string) {
+            item.command = value;
+          },
+          show: () => {
+            item.shown = true;
+          },
+          dispose: () => {},
+        };
+      },
+      withProgress: async (options: { title: string }, task: (p: unknown) => Promise<unknown>) => {
+        state.progressTitles.push(options.title);
+        return task({ report: () => {} });
+      },
     },
-  },
-  commands: {
-    registerCommand: (id: string, callback: () => Promise<void>) => {
-      state.registered[id] = callback;
-      return { dispose: () => {} };
+    workspace: {
+      get workspaceFolders() {
+        return state.workspaceFolders;
+      },
+      getConfiguration: () => ({
+        get: <T>(section: string) => state.settings[section] as T,
+      }),
+      openTextDocument: async (options: { content: string; language: string } | string) => {
+        if (typeof options === "string") {
+          state.openedDocs.push({ content: `file:${options}`, language: "file" });
+        } else {
+          state.openedDocs.push(options);
+        }
+        return { uri: { toString: () => "file:///x" } };
+      },
     },
-  },
-  ProgressLocation: { Window: 1, Notification: 2 },
-}));
+    commands: {
+      registerCommand: (id: string, callback: () => Promise<void>) => {
+        state.registered[id] = callback;
+        return { dispose: () => {} };
+      },
+      executeCommand: async (id: string, ...args: unknown[]) => {
+        state.execCommands.push({ id, args });
+        return undefined;
+      },
+    },
+    StatusBarAlignment: { Left: 1, Right: 2 },
+    ProgressLocation: { Window: 1, Notification: 2 },
+  };
+});
 
 import { activate, deactivate } from "../src/extension.js";
 import { chatResponse, stubFetch } from "../../test/helpers.js";
@@ -92,6 +138,12 @@ function activateExtension() {
       get: async (key: string) => (state.secretsAvailable ? state.secretsMap[key] : undefined),
       store: async (key: string, value: string) => {
         state.secretsMap[key] = value;
+      },
+    },
+    globalState: {
+      get: (key: string) => state.globalStateMap[key],
+      update: async (key: string, value: unknown) => {
+        state.globalStateMap[key] = value;
       },
     },
   } as never);
@@ -112,6 +164,9 @@ beforeEach(() => {
   state.progressTitles = [];
   state.warningAnswer = undefined;
   state.logLines = [];
+  state.execCommands = [];
+  state.workspaceFolders = [];
+  state.globalStateMap = {};
 });
 
 afterEach(() => {
@@ -119,15 +174,18 @@ afterEach(() => {
 });
 
 describe("activate", () => {
-  it("registers all 6 commands", () => {
+  it("registers all commands (palette + internal)", () => {
     activateExtension();
     expect(Object.keys(state.registered).sort()).toEqual(
       [
         "magi.consult",
         "magi.importEnvFile",
+        "magi.menu",
+        "magi.openHistory",
         "magi.plan",
         "magi.review",
         "magi.setApiKey",
+        "magi.showOutput",
         "magi.veto",
       ].sort(),
     );
@@ -411,6 +469,99 @@ describe("magi.importEnvFile command", () => {
     } finally {
       fs.unlinkSync(file);
     }
+  });
+});
+
+describe("magi.openHistory command", () => {
+  const allKeys = {
+    "magi.melchior.apiKey": "k1",
+    "magi.balthasar.apiKey": "k2",
+    "magi.casper.apiKey": "k3",
+  };
+
+  it("records plan results into history and reopens them", async () => {
+    activateExtension();
+    state.secretsMap = { ...allKeys };
+    state.inputAnswer = "目標テスト";
+    stubFetch(() => chatResponse({ plan_name: "P", summary: "s" }));
+
+    await state.registered["magi.plan"]!();
+
+    const history = state.globalStateMap["magi.history"] as Array<{ mode: string; markdown: string }>;
+    expect(history).toHaveLength(1);
+    expect(history[0]!.mode).toBe("plan");
+    expect(history[0]!.markdown).toContain("# MAGI Plan（立案）");
+
+    state.quickPickAnswer = {
+      label: "$(history) plan — 目標テスト",
+      detail: "",
+      entry: history[0],
+    };
+    await state.registered["magi.openHistory"]!();
+    expect(state.openedDocs).toHaveLength(2);
+    expect(state.openedDocs[1]!.content).toContain("# MAGI Plan（立案）");
+  });
+
+  it("shows an info message when history is empty", async () => {
+    activateExtension();
+    await state.registered["magi.openHistory"]!();
+    expect(state.infos[0]!.message).toContain("履歴はまだありません");
+  });
+});
+
+describe("output options", () => {
+  const allKeys = {
+    "magi.melchior.apiKey": "k1",
+    "magi.balthasar.apiKey": "k2",
+    "magi.casper.apiKey": "k3",
+  };
+
+  it("saves the result as a workspace file when saveResultsToWorkspace is on", async () => {
+    const fs = await import("node:fs");
+    const fsp = await import("node:fs/promises");
+    const os = await import("node:os");
+    const nodePath = await import("node:path");
+    const wsDir = fs.mkdtempSync(nodePath.join(os.tmpdir(), "magi-ws-"));
+    activateExtension();
+    state.secretsMap = { ...allKeys };
+    state.workspaceFolders = [{ uri: { fsPath: wsDir } }];
+    state.settings = { envFile: MISSING_ENV_FILE, saveResultsToWorkspace: true };
+    state.inputAnswer = "目標";
+    stubFetch(() => chatResponse({ plan_name: "P", summary: "s" }));
+
+    try {
+      await state.registered["magi.plan"]!();
+      expect(state.openedDocs[0]!.language).toBe("file");
+      const files = await fsp.readdir(nodePath.join(wsDir, ".magi"));
+      expect(files.length).toBe(1);
+      expect(files[0]).toMatch(/-plan\.md$/);
+    } finally {
+      fs.rmSync(wsDir, { recursive: true, force: true });
+    }
+  });
+
+  it("opens the markdown preview when openPreview is on", async () => {
+    activateExtension();
+    state.secretsMap = { ...allKeys };
+    state.settings = { envFile: MISSING_ENV_FILE, openPreview: true };
+    state.inputAnswer = "目標";
+    stubFetch(() => chatResponse({ plan_name: "P", summary: "s" }));
+
+    await state.registered["magi.plan"]!();
+
+    expect(state.execCommands.some((e) => e.id === "markdown.showPreview")).toBe(true);
+  });
+});
+
+describe("status bar", () => {
+  it("is created, shown and wired to the magi.menu command", async () => {
+    activateExtension();
+    state.quickPickAnswer = { label: "$(comment-discussion) 相談 (consult)", command: "magi.consult" };
+    state.inputAnswer = undefined;
+
+    await state.registered["magi.menu"]!();
+
+    expect(state.execCommands.some((e) => e.id === "magi.consult")).toBe(true);
   });
 });
 

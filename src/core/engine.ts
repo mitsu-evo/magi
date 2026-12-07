@@ -23,7 +23,16 @@ import {
 } from "./prompts.js";
 import { CLIENT_HEADERS, chatCompletion } from "../providers/openaiCompatible.js";
 
-const TIMEOUT_MS = 180_000;
+export const DEFAULT_TIMEOUT_MS = 180_000;
+
+export interface MagiCallOptions {
+  /** Per-call HTTP timeout override. */
+  timeoutMs?: number;
+}
+
+function timeoutFor(options: MagiCallOptions | undefined): number {
+  return options?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+}
 
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -34,6 +43,7 @@ async function callUnit(
   config: UnitConfig,
   systemExtra: string,
   userMessage: string,
+  timeoutMs: number,
 ): Promise<string> {
   // MAGI review finding #11: the OpenCode session headers are an endpoint
   // requirement of opencode.ai only — never send them to third-party
@@ -54,7 +64,7 @@ async function callUnit(
     system: ROLE_PROMPT[unit] + "\n" + systemExtra,
     user: userMessage,
     maxTokens: config.maxTokens,
-    timeoutMs: TIMEOUT_MS,
+    timeoutMs,
     extraHeaders,
   });
   return completion.content;
@@ -79,11 +89,14 @@ export async function magiConsult(
   configs: Record<UnitId, UnitConfig>,
   topic: string,
   context = "",
+  options: MagiCallOptions = {},
 ): Promise<ConsultResult> {
   const userMessage = consultUserMessage(topic, context);
 
   const settled = await Promise.allSettled(
-    UNITS.map((unit) => callUnit(unit, configs[unit], CONSULT_SYSTEM_EXTRA, userMessage)),
+    UNITS.map((unit) =>
+      callUnit(unit, configs[unit], CONSULT_SYSTEM_EXTRA, userMessage, timeoutFor(options)),
+    ),
   );
 
   const units = UNITS.map((unit, index) => {
@@ -103,6 +116,7 @@ export async function magiConsult(
       configs.CASPER,
       CONSULT_SYNTHESIS_EXTRA,
       "## 3ユニットの分析\n" + JSON.stringify(units, null, 2),
+      timeoutFor(options),
     );
     synthesis = extractFirstJsonObject(summaryRaw) ?? { summary: summaryRaw.trim() };
   } catch (err) {
@@ -125,11 +139,14 @@ export async function magiPlan(
   configs: Record<UnitId, UnitConfig>,
   topic: string,
   context = "",
+  options: MagiCallOptions = {},
 ): Promise<PlanResult> {
   const userMessage = planUserMessage(topic, context);
 
   const settled = await Promise.allSettled(
-    UNITS.map((unit) => callUnit(unit, configs[unit], PLAN_SYSTEM_EXTRA, userMessage)),
+    UNITS.map((unit) =>
+      callUnit(unit, configs[unit], PLAN_SYSTEM_EXTRA, userMessage, timeoutFor(options)),
+    ),
   );
 
   const plans = UNITS.map((unit, index) => {
@@ -155,11 +172,14 @@ export async function magiReview(
   configs: Record<UnitId, UnitConfig>,
   subject: string,
   focus = "",
+  options: MagiCallOptions = {},
 ): Promise<ReviewResult> {
   const userMessage = `## 対象\n${subject}\n\n## 重点\n${focus || "(指定なし)"}`;
 
   const settled = await Promise.allSettled(
-    UNITS.map((unit) => callUnit(unit, configs[unit], REVIEW_SYSTEM_EXTRA, userMessage)),
+    UNITS.map((unit) =>
+      callUnit(unit, configs[unit], REVIEW_SYSTEM_EXTRA, userMessage, timeoutFor(options)),
+    ),
   );
 
   const units = UNITS.map((unit, index) => {
@@ -210,11 +230,14 @@ export async function magiVeto(
   configs: Record<UnitId, UnitConfig>,
   action: string,
   context = "",
+  options: MagiCallOptions = {},
 ): Promise<VetoResult> {
   const userMessage = `## 提案された操作\n${action}\n\n## 影響・補足\n${context || "(なし)"}`;
 
   const settled = await Promise.allSettled(
-    UNITS.map((unit) => callUnit(unit, configs[unit], VETO_SYSTEM_EXTRA, userMessage)),
+    UNITS.map((unit) =>
+      callUnit(unit, configs[unit], VETO_SYSTEM_EXTRA, userMessage, timeoutFor(options)),
+    ),
   );
 
   const votes = {} as Votes;

@@ -109,13 +109,38 @@ MAGI審査（overall=critical, 11件）のうち #1/#4/#3/#2 を実装済み:
 | `MAGI: 立案 (plan)` | 目標→プランA/B/CをMarkdown表示 |
 | `MAGI: 審査 (review)` | 選択範囲（または入力）を3視点レビュー→severity色分けの指摘一覧。CRITICAL時は警告通知 |
 | `MAGI: 否決チェック (veto)` | 破壊的操作の前の多数決ゲート。BALTHASARのREJECTは**モーダルで否決通知** |
-| `MAGI: APIキーを設定` | ユニットを選びInputBox(password) → SecretStorage保存 |
-| `MAGI: .env.local からAPIキーを取り込む` | 既存 `.env.local` からSecretStorageへ移行（元ファイルは変更しない） |
+| `MAGI: APIキーを設定` | ユニットを選びInputBox(password) → SecretStorage保存（上書き時のみ確認） |
+| `MAGI: .env.local からAPIキーを取り込む` | 既存 `.env.local` からSecretStorageへ移行（元ファイル不変、上書き時のみ確認） |
+| `MAGI: 履歴を開く` | 過去の結果を新しい順のQuickPickで再表示（`magi.historyEnabled` 時に記録） |
+| `MAGI: 出力ログを表示` | MAGI OutputChannelを開く（キー出所・エラー詳細の確認用） |
 
-## 設定 (settings.json)
+## キーバインド / コンテキストメニュー
 
-`magi.envFile`、`magi.<unit>.baseUrl / .model / .maxTokens`（デフォルト値はPython版と同一、
-推論モデルのMELCHIOR/BALTHASARのみmaxTokens=12000に調整済み）。
+- `Ctrl+Alt+C` → consult / `Ctrl+Alt+P` → plan / `Ctrl+Alt+R` → review（editorTextFocus時）
+- エディタ右クリックに「MAGI」グループ（consult/plan/review/veto）を表示
+
+## ステータスバー
+
+- 左下に `📢 MAGI` を常設。クリックでコマンドメニュー（相談/立案/審査/否決/履歴/キー設定）のQuickPick
+- 実行中はタイトルバー右側の進捗に「MAGI: …実行中 (送信先: ホスト一覧)」を表示
+
+## 設定 (settings.json / `magi.*`)
+
+| 設定 | 既定 | 内容 |
+|---|---|---|
+| `magi.envFile` | `C:\AI\MAGI-System\.env.local` | 共有 .env.local。`${workspaceFolder}` と相対パス対応 |
+| `magi.timeoutMs` | `180000` | 1ユニットあたりのAPIタイムアウト(ms)。10秒〜10分 |
+| `magi.openPreview` | `false` | 結果を開いた後にMarkdownプレビューを自動表示 |
+| `magi.saveResultsToWorkspace` | `false` | 結果をUntitledではなく `<workspace>/.magi/` にファイル保存 |
+| `magi.historyEnabled` | `true` | 結果を履歴（グローバルState）に保存 |
+| `magi.historyLimit` | `20` | 履歴の最大保持件数（5〜100） |
+| `magi.reviewMinSeverity` | `low` | 審査レポートに表示する最低severity（low/medium/high） |
+| `magi.<unit>.baseUrl` | (Python版と同一) | ユニット別エンドポイント |
+| `magi.<unit>.model` | (Python版と同一) | ユニット別モデル |
+| `magi.<unit>.maxTokens` | M/B=`12000` CASPER=`1600` | ユニット別最大出力トークン（モデル上限16384/16384/8192にクランプ） |
+
+APIキーは `magi.<unit>.apiKey` としてSecretStorageに保存（settings.jsonに平文は書かない）。
+優先順位: SecretStorage > 環境変数/`.env.local`。実効出所は `MAGI: 出力ログを表示` で確認できる。
 
 ## 開発
 
