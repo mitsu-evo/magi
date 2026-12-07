@@ -34,7 +34,36 @@ export interface ChatCompletionResult {
   reasoningContent: string | null;
 }
 
+/**
+ * Fail-safe (MAGI review finding #2): the Authorization header and the user
+ * context are sent to the configured baseUrl, which may come from
+ * workspace settings or .env.local. Refuse non-HTTPS endpoints except for
+ * explicitly local ones so a tampered/misconfigured baseUrl cannot leak
+ * keys and code over plaintext HTTP.
+ */
+export function assertSecureBaseUrl(baseUrl: string): void {
+  let url: URL;
+  try {
+    url = new URL(baseUrl);
+  } catch {
+    throw new Error(`invalid baseUrl: ${baseUrl}`);
+  }
+  const hostname = url.hostname.toLowerCase();
+  const isLocal =
+    hostname === "localhost" ||
+    hostname === "::1" ||
+    hostname === "[::1]" ||
+    hostname === "127.0.0.1" ||
+    hostname.endsWith(".localhost");
+  if (url.protocol !== "https:" && !isLocal) {
+    throw new Error(
+      `baseUrl must be https:// (localhost is allowed to use http): ${baseUrl}`,
+    );
+  }
+}
+
 export async function chatCompletion(options: ChatCompletionOptions): Promise<ChatCompletionResult> {
+  assertSecureBaseUrl(options.baseUrl);
   const url = options.baseUrl.replace(/\/+$/, "") + "/chat/completions";
   const response = await fetch(url, {
     method: "POST",
@@ -71,10 +100,17 @@ export async function chatCompletion(options: ChatCompletionOptions): Promise<Ch
   const reasoning =
     typeof message?.reasoning_content === "string" ? message.reasoning_content : null;
 
-  if (!content && reasoning) {
+  // Fail-safe (MAGI review finding #4): empty content must never look like a
+  // success — engine would treat it as an empty analysis / invalid vote.
+  // Common cause: reasoning models spending the whole budget in
+  // reasoning_content (finish_reason=length) with nothing left for content.
+  if (!content) {
+    const reasoningInfo = reasoning
+      ? ` (reasoning_content spent ${reasoning.length} chars before any content)`
+      : "";
     throw new Error(
-      `model returned only reasoning_content (${reasoning.length} chars) with empty content; ` +
-        `finish_reason=${choice?.finish_reason}. Increase maxTokens for reasoning models.`,
+      `model returned empty content (finish_reason=${choice?.finish_reason ?? "unknown"})${reasoningInfo}. ` +
+        `Increase maxTokens for reasoning models or check provider limits.`,
     );
   }
   return {

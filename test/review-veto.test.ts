@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { magiReview, magiVeto } from "../src/core/engine.js";
+import { clampMaxTokens, loadUnitConfig, MODEL_MAX_TOKENS, REASONING_MIN_MAX_TOKENS } from "../src/core/config.js";
 import { normalizeVoteResult, vetoDecision } from "../src/core/veto.js";
 import { aggregateReview } from "../src/core/review.js";
 import { UNITS } from "../src/core/types.js";
@@ -111,10 +112,110 @@ describe("magiVeto", () => {
     expect(result.verdict).toBe("APPROVE"); // MELCHIOR + BALTHASAR approved
   });
 
-  it("normalizes invalid vote strings to ABSTAIN", async () => {
+  it("treats invalid vote strings per fail-safe rules (BALTHASAR rejects, others abstain)", async () => {
     stubFetch(() => chatResponse({ vote: "WHATEVER", reason: "x" }));
     const result = await magiVeto(fakeConfigs(), "操作");
-    expect(result.verdict).toBe("DEADLOCK");
+    expect(result.votes.MELCHIOR).toEqual({ vote: "ABSTAIN", reason: "(応答を解析できず)" });
+    expect(result.votes.BALTHASAR.vote).toBe("REJECT");
+    expect(result.verdict).toBe("REJECT (BALTHASAR veto)");
+  });
+});
+
+describe("magiVeto fail-safe (MAGI review finding #1)", () => {
+  it("rejects when BALTHASAR's call fails, even with 2 approvals", async () => {
+    stubFetch((_call, index) => {
+      if (index === 1) {
+        return new Response("balthasar down", { status: 503 });
+      }
+      return chatResponse({ vote: "APPROVE", reason: "ok" });
+    });
+    const result = await magiVeto(fakeConfigs(), "破壊的操作");
+    expect(result.verdict).toBe("REJECT (BALTHASAR veto)");
+    expect(result.votes.BALTHASAR.vote).toBe("REJECT");
+    expect(result.votes.BALTHASAR.reason).toContain("fail-safe否決");
+    // other units' failures stay ABSTAIN (not fail-safe)
+    expect(result.votes.MELCHIOR.vote).toBe("APPROVE");
+  });
+
+  it("rejects when BALTHASAR replies with unparseable text", async () => {
+    stubFetch((_call, index) => {
+      if (index === 1) {
+        return chatResponse("素の文章で、解析不能");
+      }
+      return chatResponse({ vote: "APPROVE", reason: "ok" });
+    });
+    const result = await magiVeto(fakeConfigs(), "破壊的操作");
+    expect(result.verdict).toBe("REJECT (BALTHASAR veto)");
+    expect(result.votes.BALTHASAR.reason).toContain("fail-safe否決");
+  });
+
+  it("rejects when BALTHASAR replies with a malformed vote value", async () => {
+    stubFetch((_call, index) => {
+      if (index === 1) {
+        return chatResponse({ vote: "MAYBE", reason: "x" });
+      }
+      return chatResponse({ vote: "APPROVE", reason: "ok" });
+    });
+    const result = await magiVeto(fakeConfigs(), "破壊的操作");
+    expect(result.verdict).toBe("REJECT (BALTHASAR veto)");
+  });
+
+  it("respects an explicit ABSTAIN from BALTHASAR (deliberate, not a failure)", async () => {
+    stubFetch((_call, index) => {
+      if (index === 1) {
+        return chatResponse({ vote: "ABSTAIN", reason: "判断保留" });
+      }
+      return chatResponse({ vote: "APPROVE", reason: "ok" });
+    });
+    const result = await magiVeto(fakeConfigs(), "操作");
+    expect(result.votes.BALTHASAR.vote).toBe("ABSTAIN");
+    expect(result.verdict).toBe("APPROVE");
+  });
+
+  it("a non-BALTHASAR unit failure stays ABSTAIN (2 approvals can pass)", async () => {
+    stubFetch((_call, index) => {
+      if (index === 2) {
+        return new Response("casper down", { status: 500 });
+      }
+      return chatResponse({ vote: "APPROVE", reason: "ok" });
+    });
+    const result = await magiVeto(fakeConfigs(), "操作");
+    expect(result.votes.CASPER).toEqual({ vote: "ABSTAIN", reason: expect.stringContaining("呼び出しに失敗") });
+    expect(result.verdict).toBe("APPROVE");
+  });
+});
+
+describe("clampMaxTokens (MAGI review finding #3)", () => {
+  it("clamps configured values to the per-unit model cap", () => {
+    expect(clampMaxTokens("MELCHIOR", "deepseek-v4.1-flash", 100_000)).toBe(
+      MODEL_MAX_TOKENS.MELCHIOR,
+    );
+    expect(clampMaxTokens("CASPER", "z-ai/glm-5.3-flash", 50_000)).toBe(MODEL_MAX_TOKENS.CASPER);
+  });
+
+  it("clamps reasoning models UP to the minimum budget so content is never lost", () => {
+    expect(clampMaxTokens("BALTHASAR", "hy4-flash", 1600)).toBe(REASONING_MIN_MAX_TOKENS);
+    expect(clampMaxTokens("MELCHIOR", "deepseek-v4.1-flash", 2000)).toBe(REASONING_MIN_MAX_TOKENS);
+  });
+
+  it("leaves non-reasoning models alone", () => {
+    expect(clampMaxTokens("CASPER", "some-other-model", 1600)).toBe(1600);
+  });
+
+  it("is applied by loadUnitConfig for env values and defaults", () => {
+    // MELCHIOR defaults to the reasoning model -> default 1600 is clamped up
+    const config = loadUnitConfig("MELCHIOR", {
+      env: { MELCHIOR_API_KEY: "k" },
+      envFile: "Z:/missing/.env.local",
+    });
+    expect(config.maxTokens).toBe(REASONING_MIN_MAX_TOKENS);
+
+    // huge env value is clamped down to the model cap
+    const capped = loadUnitConfig("CASPER", {
+      env: { CASPER_API_KEY: "k", CASPER_MAX_TOKENS: "999999" },
+      envFile: "Z:/missing/.env.local",
+    });
+    expect(capped.maxTokens).toBe(MODEL_MAX_TOKENS.CASPER);
   });
 });
 

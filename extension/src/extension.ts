@@ -112,6 +112,19 @@ async function withMagiProgress<T>(title: string, task: () => Promise<T>): Promi
   );
 }
 
+/** Transparency (MAGI review finding #2): show where the context is sent. */
+function destinationSummary(configs: Record<UnitId, UnitConfig>): string {
+  const hosts = new Set<string>();
+  for (const config of Object.values(configs)) {
+    try {
+      hosts.add(new URL(config.baseUrl).hostname);
+    } catch {
+      hosts.add(config.baseUrl);
+    }
+  }
+  return [...hosts].join("+");
+}
+
 // ---------------------------------------------------------------------------
 // deliberation commands
 // ---------------------------------------------------------------------------
@@ -124,7 +137,7 @@ async function runConsult(channel: vscode.OutputChannel): Promise<void> {
   const context = await askContext();
   const configs = await resolveConfigs();
   const result = await withMagiProgress(
-    "MAGI: 3ユニットが審議中...",
+    `MAGI: 3ユニットが審議中... (送信先: ${destinationSummary(configs)})`,
     async () => {
       const r = await magiConsult(configs, topic, context);
       channel.appendLine(`[consult] topic=${topic.length}chars -> synthesis=${String(r.synthesis.summary ?? "").length}chars`);
@@ -142,7 +155,7 @@ async function runPlan(channel: vscode.OutputChannel): Promise<void> {
   const context = await askContext();
   const configs = await resolveConfigs();
   const result = await withMagiProgress(
-    "MAGI: 3ユニットがプランを作成中...",
+    `MAGI: 3ユニットがプランを作成中... (送信先: ${destinationSummary(configs)})`,
     async () => {
       const r = await magiPlan(configs, topic, context);
       channel.appendLine(`[plan] topic=${topic.length}chars -> ${r.plans.length} plans`);
@@ -163,7 +176,7 @@ async function runReview(channel: vscode.OutputChannel): Promise<void> {
   const focus = (await askInput("特に見てほしい点（任意・空欄でスキップ）")) ?? "";
   const configs = await resolveConfigs();
   const result = await withMagiProgress(
-    "MAGI: 3ユニットが審査中...",
+    `MAGI: 3ユニットが審査中... (送信先: ${destinationSummary(configs)})`,
     async () => {
       const r = await magiReview(configs, subject, focus);
       channel.appendLine(`[review] subject=${subject.length}chars -> ${r.overall} (${r.totalFindings} findings)`);
@@ -186,7 +199,7 @@ async function runVeto(channel: vscode.OutputChannel): Promise<void> {
   const context = await askContext();
   const configs = await resolveConfigs();
   const result = await withMagiProgress(
-    "MAGI: 3ユニットが採決中...",
+    `MAGI: 3ユニットが採決中... (送信先: ${destinationSummary(configs)})`,
     async () => {
       const r = await magiVeto(configs, action, context);
       channel.appendLine(`[veto] action=${action.length}chars -> ${r.verdict}`);

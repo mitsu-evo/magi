@@ -24,9 +24,12 @@ OpenCode MCP版 (`C:\AI\magi-mcp\server.py`) のMAGIシステムをVSCode拡張�
 |---|---|---|
 | 失敗時 | `asyncio.gather` fail-fast で全体がエラー | `allSettled` でユニット単位に正規化、残りは続行 |
 | 推論モデル | `max_tokens=1600` でBALTHASAR/MELCHIORのcontentが空になる実バグ | ユニット別 `maxTokens` 設定＋空content時の明示的エラー |
-| 成功判定 | contentの有無 | reasoningのみの応答をエラーとして報告 |
+| 成功判定 | contentの有無 | **空contentは常に失敗**（reasoning-only・length切れを含む） |
 | reviewのmax_tokens | reviewのみ2000を別途使用 | ユニット別 `maxTokens` に統一 |
 | 非配列のfindings | 文字列等も反復してカウントし得る | 非配列は0件として無視 |
+| vetoのfail-open | BALTHASAR失敗時に全体エラー（実質ゲート停止） | **BALTHASARの失敗・応答不正は REJECT（fail-safe否決）**。明示的ABSTAINは尊重 |
+| maxTokens | 上限チェックなし | `MODEL_MAX_TOKENS` でクランプ、推論モデルは12000未満をクランプアップ |
+| baseUrl | 無検証 | **https必須**（localhostのhttpのみ許可） |
 
 ## 使い方
 
@@ -55,6 +58,24 @@ Python版と同じ `.env.local`（`C:\AI\MAGI-System\.env.local`）を共有:
 1. ゴールデン比較（同一入力をPython版とTS版に流し、抽出JSONの構造一致を確認）
 2. `vscode.lm.registerTool` によるCopilotエージェント統合
 3. MAGI審議の結論どおり、サイドパネル需要の実測と判断
+
+## MAGI reviewによるセキュリティ修正 (2026-12)
+
+MAGI審査（overall=critical, 11件）のうち #1/#4/#3/#2 を実装済み:
+
+1. **veto fail-safe** — BALTHASARの呼び出し失敗・応答不正・vote不正は REJECT に倒す
+   （fail-open防止）。明示的な ABSTAIN は尊重。他ユニットの失敗は ABSTAIN のまま。
+2. **空contentの失敗正規化** — content空（reasoning-only / finish_reason=length を含む）は
+   常に例外として単元失敗扱い。解析不能な応答が空の分析や不正voteにならない。
+3. **maxTokensクランプ** — `MODEL_MAX_TOKENS`（M/B=16384, CASPER=8192）でクランプ。
+   推論モデル(deepseek-v4.1-flash, hy4-flash)は `REASONING_MIN_MAX_TOKENS=12000` 未満を
+   クランプアップ（ライブ検証済みの最低予算）。
+4. **baseUrlのhttps強制** — `http://` は localhost/127.0.0.1/*.localhost のみ許可。
+   workspace設定の差し替えでキー/選択範囲が平文HTTPへ送信されるのを防ぐ。
+   進捗表示に実効送信先ホストを表示。
+
+未対応（残課題）: #5 キー出所のUI表示、#6 review失敗のissues化、#7 エラー本文マスキング、
+#8〜#11（low）。
 
 ---
 

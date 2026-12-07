@@ -144,7 +144,7 @@ describe("magi.plan command", () => {
     await state.registered["magi.plan"]!();
 
     expect(calls).toHaveLength(3);
-    expect(state.progressTitles).toContain("MAGI: 3ユニットがプランを作成中...");
+    expect(state.progressTitles[0]).toMatch(/MAGI: 3ユニットがプランを作成中.*送信先/);
     expect(state.openedDocs).toHaveLength(1);
     const doc = state.openedDocs[0]!;
     expect(doc.language).toBe("markdown");

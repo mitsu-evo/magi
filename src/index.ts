@@ -5,6 +5,9 @@ export {
   DEFAULT_MODEL,
   DEFAULT_MAX_TOKENS,
   DEFAULT_ENV_FILE,
+  MODEL_MAX_TOKENS,
+  REASONING_MIN_MAX_TOKENS,
+  clampMaxTokens,
   loadUnitConfig,
   loadUnitConfigs,
 } from "./core/config.js";
@@ -25,6 +28,7 @@ export {
   SESSION_ID,
   CLIENT_HEADERS,
   chatCompletion,
+  assertSecureBaseUrl,
 } from "./providers/openaiCompatible.js";
 export type { ChatCompletionOptions, ChatCompletionResult } from "./providers/openaiCompatible.js";
 export type {

@@ -55,8 +55,8 @@ describe("resolveUnitConfigs", () => {
       expect(config.MELCHIOR.apiKey).toBe("env-k1");
       expect(config.BALTHASAR.apiKey).toBe("env-k2");
       expect(config.CASPER.apiKey).toBe("env-k3");
-      // core default maxTokens (reasoning models are tuned in settings.json)
-      expect(config.MELCHIOR.maxTokens).toBe(1600);
+      // reasoning-model minimum clamp: MELCHIOR (deepseek) needs >= 12000
+      expect(config.MELCHIOR.maxTokens).toBe(12000);
     } finally {
       fs.unlinkSync(file);
     }

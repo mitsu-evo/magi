@@ -17,6 +17,38 @@ export const DEFAULT_MODEL: Record<UnitId, string> = {
 /** Same default the Python server used for consult/plan/veto. */
 export const DEFAULT_MAX_TOKENS = 1600;
 
+/**
+ * Conservative per-unit OUTPUT token caps (MAGI review finding #3).
+ * MELCHIOR (deepseek-v4.1-flash) and BALTHASAR (hy4-flash) were verified
+ * live to accept 12000+ (2026-12); they are clamped at 16384 until the
+ * provider limits are confirmed. If a provider rejects a large max_tokens
+ * the call fails as a unit error and is surfaced (never silently clamped
+ * on the wire beyond these values).
+ */
+export const MODEL_MAX_TOKENS: Record<UnitId, number> = {
+  MELCHIOR: 16384,
+  BALTHASAR: 16384,
+  CASPER: 8192,
+};
+
+/**
+ * Reasoning models emit reasoning_content before any visible content;
+ * a small budget is spent entirely on reasoning and the content comes back
+ * empty (finish_reason=length). Verified live 2026-12: both models need
+ * ~12000 to complete a plan/review JSON. Configured values below this are
+ * clamped UP for these models so the tool keeps working (finding #3).
+ */
+export const REASONING_MIN_MAX_TOKENS = 12000;
+const REASONING_MODELS = new Set(["deepseek-v4.1-flash", "hy4-flash"]);
+
+export function clampMaxTokens(unit: UnitId, model: string, maxTokens: number): number {
+  let value = maxTokens;
+  if (REASONING_MODELS.has(model) && value < REASONING_MIN_MAX_TOKENS) {
+    value = REASONING_MIN_MAX_TOKENS;
+  }
+  return Math.min(value, MODEL_MAX_TOKENS[unit]);
+}
+
 export const DEFAULT_ENV_FILE = "C:\\AI\\MAGI-System\\.env.local";
 
 export interface LoadConfigOptions {
@@ -54,6 +86,7 @@ export function loadUnitConfig(unit: UnitId, options: LoadConfigOptions = {}): U
   }
 
   const maxTokensFromEnv = Number(pick("MAX_TOKENS"));
+  const model = pick("MODEL") || DEFAULT_MODEL[unit];
   const maxTokens =
     options.maxTokens?.[unit] ??
     (Number.isFinite(maxTokensFromEnv) && maxTokensFromEnv > 0 ? maxTokensFromEnv : DEFAULT_MAX_TOKENS);
@@ -61,8 +94,8 @@ export function loadUnitConfig(unit: UnitId, options: LoadConfigOptions = {}): U
   return {
     baseUrl: pick("BASE_URL") || DEFAULT_BASE_URL[unit],
     apiKey,
-    model: pick("MODEL") || DEFAULT_MODEL[unit],
-    maxTokens,
+    model,
+    maxTokens: clampMaxTokens(unit, model, maxTokens),
   };
 }
 

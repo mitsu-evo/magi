@@ -10,7 +10,8 @@ import type {
 import { PLAN_LETTERS, UNITS } from "./types.js";
 import { extractFirstJsonObject } from "./json.js";
 import { aggregateReview } from "./review.js";
-import { normalizeVoteResult, vetoDecision, Votes } from "./veto.js";
+import { VOTE_VALUES, vetoDecision, Votes } from "./veto.js";
+import type { UnitVote, VoteValue } from "./veto.js";
 import {
   CONSULT_SYNTHESIS_EXTRA,
   CONSULT_SYSTEM_EXTRA,
@@ -175,7 +176,12 @@ export async function magiReview(
 /**
  * 否決モード(多数決): 破壊的・不可逆な操作の実行前ゲート。
  * BALTHASARのREJECTは一票否決（vetoDecision 純関数で判定）。
- * ユニット呼び出しに失敗した場合は ABSTAIN として扱う。
+ *
+ * Fail-safe (MAGI review finding #1): BALTHASARの呼び出し失敗・応答不正は
+ * ABSTAINではなく REJECT に倒す。そうしないとBALTHASARが応答できない状況で
+ * 他ユニットの賛成だけで破壊的操作が承認され得る（fail-open）。
+ * ただしBALTHASARが明示的に投票した ABSTAIN は尊重する。
+ * 他ユニットの失敗は従来どおり ABSTAIN。
  */
 export async function magiVeto(
   configs: Record<UnitId, UnitConfig>,
@@ -190,13 +196,36 @@ export async function magiVeto(
 
   const votes = {} as Votes;
   UNITS.forEach((unit, index) => {
-    const run = settled[index]!;
-    if (run.status !== "fulfilled") {
-      votes[unit] = { vote: "ABSTAIN", reason: `(呼び出しに失敗: ${errorMessage(run.reason)})` };
-      return;
-    }
-    votes[unit] = normalizeVoteResult(extractFirstJsonObject(run.value));
+    votes[unit] = normalizeUnitVote(unit, settled[index]!);
   });
 
   return { mode: "veto", verdict: vetoDecision(votes), votes };
+}
+
+function normalizeUnitVote(unit: UnitId, run: PromiseSettledResult<string>): UnitVote {
+  const failSafe = unit === "BALTHASAR";
+
+  if (run.status !== "fulfilled") {
+    const message = errorMessage(run.reason);
+    return failSafe
+      ? { vote: "REJECT", reason: `fail-safe否決（呼び出しに失敗）: ${message}` }
+      : { vote: "ABSTAIN", reason: `(呼び出しに失敗: ${message})` };
+  }
+
+  const parsed = extractFirstJsonObject(run.value);
+  const raw = parsed?.vote;
+  const valid: VoteValue | undefined =
+    typeof raw === "string" && (VOTE_VALUES as readonly string[]).includes(raw)
+      ? (raw as VoteValue)
+      : undefined;
+
+  if (!valid) {
+    const snippet = run.value.trim().slice(0, 80);
+    return failSafe
+      ? { vote: "REJECT", reason: `fail-safe否決（応答を解析できず）: ${snippet}` }
+      : { vote: "ABSTAIN", reason: "(応答を解析できず)" };
+  }
+
+  const reason = parsed && typeof parsed.reason === "string" ? parsed.reason : "";
+  return { vote: valid, reason };
 }
