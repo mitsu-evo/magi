@@ -14,6 +14,8 @@ interface TestState {
   warnings: Array<{ message: string; options: unknown }>;
   infos: Array<{ message: string }>;
   progressTitles: string[];
+  warningAnswer: string | undefined;
+  logLines: string[];
 }
 
 const state: TestState = vi.hoisted(() => ({
@@ -30,6 +32,8 @@ const state: TestState = vi.hoisted(() => ({
   warnings: [],
   infos: [],
   progressTitles: [],
+  warningAnswer: undefined,
+  logLines: [],
 }));
 
 vi.mock("vscode", () => ({
@@ -47,7 +51,7 @@ vi.mock("vscode", () => ({
     },
     showWarningMessage: async (message: string, options?: unknown) => {
       state.warnings.push({ message, options });
-      return undefined;
+      return state.warningAnswer;
     },
     showInformationMessage: async (message: string) => {
       state.infos.push({ message });
@@ -106,6 +110,8 @@ beforeEach(() => {
   state.warnings = [];
   state.infos = [];
   state.progressTitles = [];
+  state.warningAnswer = undefined;
+  state.logLines = [];
 });
 
 afterEach(() => {
@@ -192,7 +198,10 @@ describe("magi.plan command", () => {
       selection: { isEmpty: false },
       document: { getText: () => state.selectionText },
     };
-    state.quickPickAnswer = "選択範囲をコンテキストに含める";
+    state.quickPickAnswer = {
+      label: "選択範囲をコンテキストに含める",
+      detail: "選択範囲 (24 文字) は外部APIに送信されます",
+    };
     state.inputAnswer = "このコードの改善案";
     const { calls } = stubFetch(() => chatResponse({ summary: "ok" }));
 
@@ -217,7 +226,7 @@ describe("magi.plan command", () => {
       selection: { isEmpty: false },
       document: { getText: () => state.selectionText },
     };
-    state.quickPickAnswer = "含めない（コンテキストなしで実行）";
+    state.quickPickAnswer = { label: "含めない（コンテキストなしで実行）" };
     state.inputAnswer = "相談";
     const { calls } = stubFetch(() => chatResponse({ summary: "ok" }));
 
@@ -330,6 +339,32 @@ describe("magi.setApiKey command", () => {
 
     expect(state.secretsMap["magi.melchior.apiKey"]).toBeUndefined();
   });
+
+  it("asks before overwriting an existing key (finding #9)", async () => {
+    activateExtension();
+    state.secretsMap = { "magi.melchior.apiKey": "old-key" };
+    state.quickPickAnswer = { label: "MELCHIOR-1 (科学者)", unit: "MELCHIOR" };
+    state.inputAnswer = "new-key";
+    state.warningAnswer = undefined; // user declines the overwrite
+
+    await state.registered["magi.setApiKey"]!();
+
+    expect(state.warnings).toHaveLength(1);
+    expect(String(state.warnings[0]!.message)).toContain("既に登録されています");
+    expect(state.secretsMap["magi.melchior.apiKey"]).toBe("old-key"); // unchanged
+  });
+
+  it("overwrites after explicit confirmation", async () => {
+    activateExtension();
+    state.secretsMap = { "magi.melchior.apiKey": "old-key" };
+    state.quickPickAnswer = { label: "MELCHIOR-1 (科学者)", unit: "MELCHIOR" };
+    state.inputAnswer = "new-key";
+    state.warningAnswer = "上書きする";
+
+    await state.registered["magi.setApiKey"]!();
+
+    expect(state.secretsMap["magi.melchior.apiKey"]).toBe("new-key");
+  });
 });
 
 describe("magi.importEnvFile command", () => {
@@ -350,6 +385,29 @@ describe("magi.importEnvFile command", () => {
       expect(state.secretsMap["magi.melchior.apiKey"]).toBe("env-k1");
       expect(state.secretsMap["magi.casper.apiKey"]).toBeUndefined(); // not selected
       expect(state.infos[0]!.message).toContain("1 ユニット");
+    } finally {
+      fs.unlinkSync(file);
+    }
+  });
+
+  it("asks before overwriting an existing key during import (finding #5/#9)", async () => {
+    activateExtension();
+    const fs = await import("node:fs");
+    const os = await import("node:os");
+    const path = await import("node:path");
+    const file = path.join(os.tmpdir(), `magi-import-conflict-${Date.now()}.env`);
+    fs.writeFileSync(file, "MELCHIOR_API_KEY=env-k1\n", "utf-8");
+    state.settings = { envFile: file };
+    state.secretsMap = { "magi.melchior.apiKey": "secret-old" };
+    state.quickPickAnswer = [{ label: "MELCHIOR-1 (科学者)", detail: "", unit: "MELCHIOR" }];
+    state.warningAnswer = undefined; // decline
+
+    try {
+      await state.registered["magi.importEnvFile"]!();
+      expect(state.warnings).toHaveLength(1);
+      expect(String(state.warnings[0]!.message)).toContain("既に登録済み");
+      expect(state.secretsMap["magi.melchior.apiKey"]).toBe("secret-old"); // unchanged
+      expect(state.infos).toHaveLength(0);
     } finally {
       fs.unlinkSync(file);
     }

@@ -11,7 +11,7 @@ export const fakeConfig: UnitConfig = {
 export function fakeConfigs(): Record<UnitId, UnitConfig> {
   return {
     MELCHIOR: { ...fakeConfig },
-    BALTHASAR: { ...fakeConfig },
+    BALTHASAR: { ...fakeConfig, baseUrl: "https://opencode.ai/inference/go/v1" },
     CASPER: { ...fakeConfig },
   };
 }

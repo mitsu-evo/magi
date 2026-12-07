@@ -16,9 +16,11 @@ describe("magiPlan", () => {
     const result = await magiPlan(fakeConfigs(), "目標テスト", "文脈");
 
     expect(calls).toHaveLength(3);
-    expect(new Set(calls.map((c) => c.url))).toEqual(
-      new Set(Array.from({ length: 3 }).fill("https://unit.test/v1/chat/completions")),
-    );
+    expect(calls.map((c) => c.url).sort()).toEqual([
+      "https://opencode.ai/inference/go/v1/chat/completions",
+      "https://unit.test/v1/chat/completions",
+      "https://unit.test/v1/chat/completions",
+    ]);
     expect(result.mode).toBe("plan");
     expect(result.plans.map((p) => p.plan)).toEqual(["A", "B", "C"]);
     expect(result.plans.map((p) => p.unit)).toEqual([...UNITS]);
@@ -32,10 +34,15 @@ describe("magiPlan", () => {
     expect(body.model).toBe("test-model");
     expect(body.max_tokens).toBe(1600);
     expect(body.messages).toHaveLength(2);
-    const headers = calls[0]!.init.headers as Record<string, string>;
-    expect(headers.Authorization).toBe("Bearer test-key");
-    expect(headers["User-Agent"]).toBe("MAGI-MCP/1.0");
-    expect(headers["x-opencode-session"]).toMatch(/^magi-core-/);
+    // session headers are sent only to opencode.ai endpoints (finding #11)
+    const headers0 = calls[0]!.init.headers as Record<string, string>; // MELCHIOR (unit.test)
+    expect(headers0.Authorization).toBe("Bearer test-key");
+    expect(headers0["User-Agent"]).toBeUndefined();
+    const headers1 = calls[1]!.init.headers as Record<string, string>; // BALTHASAR
+    expect(headers1["User-Agent"]).toBe("MAGI-MCP/1.0");
+    expect(headers1["x-opencode-session"]).toMatch(/^magi-core-/);
+    const headers2 = calls[2]!.init.headers as Record<string, string>; // CASPER
+    expect(headers2["x-opencode-session"]).toBeUndefined();
     expect(calls[0]!.init.signal).toBeDefined();
   });
 

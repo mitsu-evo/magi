@@ -1,3 +1,4 @@
+import * as fs from "node:fs";
 import { DEFAULT_BASE_URL, DEFAULT_MAX_TOKENS, DEFAULT_MODEL, loadUnitConfig } from "../../src/core/config.js";
 import { UNITS } from "../../src/core/types.js";
 import type { UnitConfig, UnitId } from "../../src/core/types.js";
@@ -9,6 +10,13 @@ export interface SettingsReader {
 
 export interface SecretReader {
   get(key: string): PromiseLike<string | undefined>;
+}
+
+export interface ResolveOptions {
+  /** Non-intrusive diagnostics (OutputChannel) — key source per unit (finding #5). */
+  log?: (line: string) => void;
+  /** Resolve ${workspaceFolder} / relative envFile paths (finding #10). */
+  resolvePath?: (p: string) => string;
 }
 
 export const SECRET_KEYS: Record<UnitId, string> = {
@@ -26,8 +34,13 @@ export const SECRET_KEYS: Record<UnitId, string> = {
 export async function resolveUnitConfigs(
   settings: SettingsReader,
   secrets: SecretReader | undefined,
+  options: ResolveOptions = {},
 ): Promise<Record<UnitId, UnitConfig>> {
-  const envFile = settings.get<string>("envFile");
+  let envFile = settings.get<string>("envFile");
+  if (envFile && options.resolvePath) {
+    envFile = options.resolvePath(envFile);
+  }
+  const envFileReadable = envFile ? fs.existsSync(envFile) : false;
   const missing: string[] = [];
   const result = {} as Record<UnitId, UnitConfig>;
 
@@ -55,13 +68,26 @@ export async function resolveUnitConfigs(
       model: settings.get<string>(`${lower}.model`) ?? fromEnv?.model ?? DEFAULT_MODEL[unit],
       maxTokens: maxTokensSetting ?? fromEnv?.maxTokens ?? DEFAULT_MAX_TOKENS,
     };
+
+    // Finding #5: make the effective key source visible without nagging the
+    // user (OutputChannel only). A stale SecretStorage key silently winning
+    // over an updated .env.local is the classic trap — now it is visible.
+    options.log?.(
+      `[config] ${unit}: key=${secretKey ? "SecretStorage" : fromEnv ? "env/.env.local" : "?"} ` +
+        `model=${result[unit].model} maxTokens=${result[unit].maxTokens}`,
+    );
   }
 
   if (missing.length > 0) {
-    throw new Error(
+    let message =
       `APIキーが未設定: ${missing.join(", ")}。` +
-        `コマンド「MAGI: APIキーを設定」で登録するか、${envFile ?? "共有 .env.local"} に <UNIT>_API_KEY を記載してください。`,
-    );
+      `コマンド「MAGI: APIキーを設定」で登録するか、${envFile ?? "共有 .env.local"} に <UNIT>_API_KEY を記載してください。`;
+    // Finding #10: a missing/unreadable envFile must not masquerade as
+    // "keys are simply not configured".
+    if (envFile && !envFileReadable) {
+      message += `（注意: envFileが読めません: ${envFile}）`;
+    }
+    throw new Error(message);
   }
   return result;
 }

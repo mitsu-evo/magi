@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   assertSecureBaseUrl,
   chatCompletion,
+  sanitizeErrorBody,
 } from "../src/providers/openaiCompatible.js";
 import { chatResponse, stubFetch } from "../test/helpers.js";
 
@@ -33,6 +34,46 @@ describe("assertSecureBaseUrl (MAGI review finding #2)", () => {
 
   it("rejects ftp and other protocols", () => {
     expect(() => assertSecureBaseUrl("ftp://files.example.test")).toThrowError(/baseUrl must be https/);
+  });
+});
+
+describe("sanitizeErrorBody (MAGI review finding #7)", () => {
+  it("masks Bearer tokens, sk- keys, and long opaque tokens", () => {
+    const raw =
+      "error for key Bearer opencode_live_0123456789abcdef and sk-1234567890abcdef1234 " +
+      "with token 0123456789abcdef0123456789abcd";
+    const masked = sanitizeErrorBody(raw);
+    expect(masked).not.toContain("opencode_live_0123456789abcdef");
+    expect(masked).not.toContain("sk-1234567890abcdef1234");
+    expect(masked).toContain("Bearer ***");
+    expect(masked).toContain("sk-***");
+    expect(masked).toContain("***");
+  });
+
+  it("keeps short human-readable error text intact", () => {
+    expect(sanitizeErrorBody("model not found: foo-bar-baz")).toBe(
+      "model not found: foo-bar-baz",
+    );
+  });
+
+  it("is applied to HTTP error responses (401 body with key)", async () => {
+    stubFetch(() =>
+      new Response(
+        "invalid api key: sk-0123456789abcdef0123456789",
+        { status: 401 },
+      ),
+    );
+    await expect(
+      chatCompletion({
+        baseUrl: "https://unit.test/v1",
+        apiKey: "k",
+        model: "m",
+        system: "s",
+        user: "u",
+        maxTokens: 10,
+        timeoutMs: 1000,
+      }),
+    ).rejects.toThrowError(/HTTP 401.*invalid api key: sk-\*\*\*/s);
   });
 });
 

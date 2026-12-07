@@ -35,6 +35,18 @@ async function callUnit(
   systemExtra: string,
   userMessage: string,
 ): Promise<string> {
+  // MAGI review finding #11: the OpenCode session headers are an endpoint
+  // requirement of opencode.ai only — never send them to third-party
+  // providers (CASPER).
+  let extraHeaders: Record<string, string> | undefined;
+  try {
+    const host = new URL(config.baseUrl).hostname;
+    if (host === "opencode.ai" || host.endsWith(".opencode.ai")) {
+      extraHeaders = CLIENT_HEADERS;
+    }
+  } catch {
+    extraHeaders = undefined;
+  }
   const completion = await chatCompletion({
     baseUrl: config.baseUrl,
     apiKey: config.apiKey,
@@ -43,7 +55,7 @@ async function callUnit(
     user: userMessage,
     maxTokens: config.maxTokens,
     timeoutMs: TIMEOUT_MS,
-    extraHeaders: CLIENT_HEADERS,
+    extraHeaders,
   });
   return completion.content;
 }
@@ -161,13 +173,24 @@ export async function magiReview(
       };
     }
     const parsed = extractFirstJsonObject(run.value);
-    return { unit, model, result: parsed ?? { findings: [], overall: "ok" } };
+    if (!parsed) {
+      // Fail-safe (finding #6): an unparseable reply means the unit could
+      // not review — surface it instead of pretending the unit said "ok".
+      return {
+        unit,
+        model,
+        result: { findings: [], overall: "ok", error: "(応答を解析できず: JSON以外)" },
+      };
+    }
+    return { unit, model, result: parsed };
   });
 
   const aggregate = aggregateReview(units);
+  // Fail-safe (finding #6): unit failures must not read as a clean "ok".
+  const failedUnits = units.filter((u) => typeof u.result.error === "string").length;
   return {
     mode: "review",
-    overall: aggregate.overall,
+    overall: failedUnits > 0 && aggregate.overall === "ok" ? "issues" : aggregate.overall,
     totalFindings: aggregate.totalFindings,
     units,
   };

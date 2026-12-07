@@ -239,19 +239,32 @@ describe("magiReview", () => {
     expect(result.units[2]!.result).toEqual({ findings: [], overall: "ok" });
   });
 
-  it("returns ok with zero findings when every unit fails or replies unparseable", async () => {
+  it("returns issues (not ok) when units fail or reply unparseable (finding #6)", async () => {
     stubFetch(() => new Response("down", { status: 500 }));
     const result = await magiReview(fakeConfigs(), "対象");
-    expect(result.overall).toBe("ok");
+    expect(result.overall).toBe("issues");
     expect(result.totalFindings).toBe(0);
     expect(String(result.units[0]!.result.error)).toContain("HTTP 500");
   });
 
-  it("falls back to empty findings when a unit replies with non-JSON text", async () => {
+  it("treats unparseable replies as unit failures (finding #6)", async () => {
     stubFetch((_call, index) => (index === 1 ? chatResponse("素の文章") : chatResponse({ findings: [{}], overall: "issues" })));
     const result = await magiReview(fakeConfigs(), "対象");
     expect(result.overall).toBe("issues");
     expect(result.totalFindings).toBe(2); // MELCHIOR + CASPER each contributed 1 finding
-    expect(result.units[1]!.result).toEqual({ findings: [], overall: "ok" });
+    expect(result.units[1]!.result).toEqual({
+      findings: [],
+      overall: "ok",
+      error: "(応答を解析できず: JSON以外)",
+    });
+  });
+
+  it("stays issues when one unit fails but others reported findings", async () => {
+    stubFetch((_call, index) =>
+      index === 0 ? new Response("down", { status: 500 }) : chatResponse({ findings: [{}], overall: "issues" }),
+    );
+    const result = await magiReview(fakeConfigs(), "対象");
+    expect(result.overall).toBe("issues");
+    expect(result.totalFindings).toBe(2);
   });
 });

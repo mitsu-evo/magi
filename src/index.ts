@@ -29,6 +29,7 @@ export {
   CLIENT_HEADERS,
   chatCompletion,
   assertSecureBaseUrl,
+  sanitizeErrorBody,
 } from "./providers/openaiCompatible.js";
 export type { ChatCompletionOptions, ChatCompletionResult } from "./providers/openaiCompatible.js";
 export type {

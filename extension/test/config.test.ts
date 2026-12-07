@@ -77,6 +77,45 @@ describe("resolveUnitConfigs", () => {
     ).rejects.toThrowError(/APIキーが未設定/);
   });
 
+  it("hints at an unreadable envFile instead of pretending keys are missing (finding #10)", async () => {
+    await expect(
+      resolveUnitConfigs(reader({ envFile: MISSING_ENV_FILE }), secretStore({})),
+    ).rejects.toThrowError(/envFileが読めません: Z:\/definitely\/missing\/.env.local/);
+  });
+
+  it("resolves envFile paths via resolvePath (finding #10: ${workspaceFolder}/relative)", async () => {
+    const fs = await import("node:fs");
+    const os = await import("node:os");
+    const path = await import("node:path");
+    const file = path.join(os.tmpdir(), `magi-resolve-${Date.now()}.env`);
+    fs.writeFileSync(
+      file,
+      "MELCHIOR_API_KEY=resolved-k1\nBALTHASAR_API_KEY=resolved-k2\nCASPER_API_KEY=resolved-k3\n",
+      "utf-8",
+    );
+    try {
+      const config = await resolveUnitConfigs(
+        reader({ envFile: "${workspaceFolder}/shared/.env.local" }),
+        secretStore({}),
+        { resolvePath: () => file },
+      );
+      expect(config.CASPER.apiKey).toBe("resolved-k3");
+    } finally {
+      fs.unlinkSync(file);
+    }
+  });
+
+  it("logs the effective key source without disturbing the user (finding #5)", async () => {
+    const logs: string[] = [];
+    await resolveUnitConfigs(
+      reader({ envFile: MISSING_ENV_FILE }),
+      secretStore({ [SECRET_KEYS.BALTHASAR]: "k2" }),
+      // MELCHIOR/CASPER missing -> error, but the log for BALTHASAR was emitted
+      { log: (line) => logs.push(line) },
+    ).catch(() => undefined);
+    expect(logs.some((l) => l.includes("BALTHASAR: key=SecretStorage"))).toBe(true);
+  });
+
   it("treats absent SecretStorage as missing keys (no plaintext fallback)", async () => {
     await expect(
       resolveUnitConfigs(reader({ envFile: MISSING_ENV_FILE }), undefined),

@@ -77,6 +77,18 @@ MAGI審査（overall=critical, 11件）のうち #1/#4/#3/#2 を実装済み:
 未対応（残課題）: #5 キー出所のUI表示、#6 review失敗のissues化、#7 エラー本文マスキング、
 #8〜#11（low）。
 
+## MAGI review残課題の修正 (2026-12, 使い勝手優先)
+
+| # | 修正 | UX配慮 |
+|---|---|---|
+| #5 | 実効キー出所(`key=SecretStorage / env/.env.local`)をOutputChannelに記録 | 通知なし・ログを見た人だけが確認できる |
+| #6 | review: ユニット失敗・応答解析不能を`error`付きで検出し、全成功でない限りoverallを`issues`以上に | 「全Unit失敗なのにok」の誤読を排除。失敗ユニットの表示は従来どおり警告ブロック |
+| #7 | HTTPエラー本文をマスク(Bearer/sk-/x-api-key/authorization/28字以上のトークン)してから表示 | 300字に短縮し人間可読な部分は保持 |
+| #8 | 選択範囲確認のQuickPickに「外部API(送信先ホスト)に送信されます」をdetail表示 | モーダルではなくQuickPickのdetailで、送信先実測は設定解決後に表示 |
+| #9 | setApiKey/importEnvFileで既存キーの上書き時のみモーダル確認 | 新規設定時は確認なし（確認は1回で全選択ユニットを一括） |
+| #10 | envFileで`${workspaceFolder}`・相対パス対応。読めないenvFileは「APIキー未設定」ではなく「envFileが読めません」と明示 | 既定の絶対パスは従来どおり動作 |
+| #11 | OpenCodeセッションヘッダは`opencode.ai`ホストのみ送信(CASPERには送らない) | 実APIで動作確認済み（CASPER正常応答） |
+
 ---
 
 # VSCode 拡張機能 (extension/)

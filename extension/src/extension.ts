@@ -1,4 +1,5 @@
 import * as fs from "node:fs/promises";
+import * as path from "node:path";
 import * as vscode from "vscode";
 import { DEFAULT_ENV_FILE } from "../../src/core/config.js";
 import { loadEnvFileInto } from "../../src/core/envfile.js";
@@ -20,10 +21,12 @@ const UNIT_LABEL: Record<UnitId, string> = {
 };
 
 let secretStorage: vscode.SecretStorage | undefined;
+let outputChannel: vscode.OutputChannel | undefined;
 
 export function activate(context: vscode.ExtensionContext): void {
   secretStorage = context.secrets;
   const channel = vscode.window.createOutputChannel("MAGI");
+  outputChannel = channel;
   context.subscriptions.push(channel);
 
   const register = (id: string, handler: () => Promise<void>): void => {
@@ -50,6 +53,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
 export function deactivate(): void {
   secretStorage = undefined;
+  outputChannel = undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -60,8 +64,24 @@ function settings(): vscode.WorkspaceConfiguration {
   return vscode.workspace.getConfiguration("magi");
 }
 
+/** Finding #10: support ${workspaceFolder} and workspace-relative envFile. */
+function resolveEnvFilePath(value: string): string {
+  const folders = vscode.workspace.workspaceFolders ?? [];
+  let resolved = value;
+  if (folders.length > 0) {
+    resolved = resolved.replace(/\$\{workspaceFolder\}/g, folders[0]!.uri.fsPath);
+    if (!path.isAbsolute(resolved)) {
+      resolved = path.join(folders[0]!.uri.fsPath, resolved);
+    }
+  }
+  return resolved;
+}
+
 async function resolveConfigs(): Promise<Record<UnitId, UnitConfig>> {
-  return resolveUnitConfigs(settings(), secretStorage);
+  return resolveUnitConfigs(settings(), secretStorage, {
+    log: (line) => outputChannel?.appendLine(line),
+    resolvePath: resolveEnvFilePath,
+  });
 }
 
 function getSelectionText(): string | null {
@@ -77,20 +97,29 @@ function getSelectionText(): string | null {
   return text.trim() ? text : null;
 }
 
-/** Explicit send-scope confirmation (BALTHASAR's requirement). */
-async function askIncludeSelection(selection: string): Promise<boolean> {
+/** Explicit send-scope confirmation (BALTHASAR requirement, finding #8):
+ * the user must see that the selection leaves the machine and where. */
+async function askIncludeSelection(selection: string, configs: Record<UnitId, UnitConfig>): Promise<boolean> {
+  const hosts = destinationSummary(configs);
   const choice = await vscode.window.showQuickPick(
-    ["選択範囲をコンテキストに含める", "含めない（コンテキストなしで実行）"],
-    {
-      placeHolder: `選択範囲 (${selection.length} 文字) を外部APIへ送信するコンテキストに含めますか？`,
-    },
+    [
+      {
+        label: "選択範囲をコンテキストに含める",
+        detail: `選択範囲 (${selection.length} 文字) は外部API (${hosts}) に送信されます`,
+      },
+      {
+        label: "含めない（コンテキストなしで実行）",
+        detail: "選択範囲を送信せずに実行します",
+      },
+    ],
+    { placeHolder: "選択範囲をコンテキストとして送信しますか？" },
   );
-  return choice?.startsWith("選択範囲") ?? false;
+  return choice?.label.startsWith("選択範囲") ?? false;
 }
 
-async function askContext(): Promise<string> {
+async function askContext(configs: Record<UnitId, UnitConfig>): Promise<string> {
   const selection = getSelectionText();
-  if (selection && (await askIncludeSelection(selection))) {
+  if (selection && (await askIncludeSelection(selection, configs))) {
     return selection;
   }
   return "";
@@ -134,8 +163,8 @@ async function runConsult(channel: vscode.OutputChannel): Promise<void> {
   if (!topic) {
     return;
   }
-  const context = await askContext();
   const configs = await resolveConfigs();
+  const context = await askContext(configs);
   const result = await withMagiProgress(
     `MAGI: 3ユニットが審議中... (送信先: ${destinationSummary(configs)})`,
     async () => {
@@ -152,8 +181,8 @@ async function runPlan(channel: vscode.OutputChannel): Promise<void> {
   if (!topic) {
     return;
   }
-  const context = await askContext();
   const configs = await resolveConfigs();
+  const context = await askContext(configs);
   const result = await withMagiProgress(
     `MAGI: 3ユニットがプランを作成中... (送信先: ${destinationSummary(configs)})`,
     async () => {
@@ -196,8 +225,8 @@ async function runVeto(channel: vscode.OutputChannel): Promise<void> {
   if (!action) {
     return;
   }
-  const context = await askContext();
   const configs = await resolveConfigs();
+  const context = await askContext(configs);
   const result = await withMagiProgress(
     `MAGI: 3ユニットが採決中... (送信先: ${destinationSummary(configs)})`,
     async () => {
@@ -234,6 +263,19 @@ async function runSetApiKey(): Promise<void> {
   if (!choice) {
     return;
   }
+  // Finding #9: keys are global (per extension) — overwriting an existing
+  // key silently could swap in a wrong key across workspaces. Confirm once.
+  const existing = await secretStorage.get(SECRET_KEYS[choice.unit]);
+  if (existing) {
+    const overwrite = await vscode.window.showWarningMessage(
+      `${choice.label} のAPIキーは既に登録されています。上書きしますか？`,
+      { modal: true },
+      "上書きする",
+    );
+    if (overwrite !== "上書きする") {
+      return;
+    }
+  }
   const key = await vscode.window.showInputBox({
     prompt: `${choice.label} のAPIキーを入力（SecretStorageに保存され、settings.jsonには残りません）`,
     password: true,
@@ -243,6 +285,7 @@ async function runSetApiKey(): Promise<void> {
     return;
   }
   await secretStorage.store(SECRET_KEYS[choice.unit], key);
+  outputChannel?.appendLine(`[config] ${choice.unit}: key updated via setApiKey (overwrite=${Boolean(existing)})`);
   await vscode.window.showInformationMessage(`MAGI: ${choice.label} のAPIキーを保存しました。`);
 }
 
@@ -277,6 +320,24 @@ async function runImportEnvFile(channel: vscode.OutputChannel): Promise<void> {
   );
   if (!choice || choice.length === 0) {
     return;
+  }
+  // Finding #5/#9: importing over an existing SecretStorage key silently
+  // disables a newly rotated .env.local key. Confirm once when conflicts.
+  const existing = new Set<UnitId>();
+  for (const item of choice) {
+    if (await secretStorage.get(SECRET_KEYS[item.unit])) {
+      existing.add(item.unit);
+    }
+  }
+  if (existing.size > 0) {
+    const overwrite = await vscode.window.showWarningMessage(
+      `既に登録済みのキーがあります（${[...existing].map((u) => UNIT_LABEL[u]).join(", ")}）。上書きして取り込みますか？`,
+      { modal: true },
+      "上書きする",
+    );
+    if (overwrite !== "上書きする") {
+      return;
+    }
   }
   for (const item of choice) {
     await secretStorage.store(SECRET_KEYS[item.unit], values[`${item.unit}_API_KEY`]);

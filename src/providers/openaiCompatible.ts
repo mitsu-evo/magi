@@ -62,6 +62,21 @@ export function assertSecureBaseUrl(baseUrl: string): void {
   }
 }
 
+/**
+ * Fail-safe (MAGI review finding #7): provider/proxy error bodies can echo
+ * request material (API key fragments, prompt content). Mask anything that
+ * looks like a credential before it reaches showErrorMessage/OutputChannel.
+ */
+export function sanitizeErrorBody(text: string): string {
+  return text
+    .replace(/Bearer\s+\S+/gi, "Bearer ***")
+    .replace(/sk-[A-Za-z0-9]{6,}/g, "sk-***")
+    .replace(/x-api-key[=:]\s*\S+/gi, "x-api-key=***")
+    .replace(/authorization[=:]\s*\S+/gi, "authorization=***")
+    // long opaque tokens (>=28 chars) that could be leaked API keys
+    .replace(/[A-Za-z0-9_\-]{28,}/g, "***");
+}
+
 export async function chatCompletion(options: ChatCompletionOptions): Promise<ChatCompletionResult> {
   assertSecureBaseUrl(options.baseUrl);
   const url = options.baseUrl.replace(/\/+$/, "") + "/chat/completions";
@@ -85,7 +100,9 @@ export async function chatCompletion(options: ChatCompletionOptions): Promise<Ch
 
   if (!response.ok) {
     const body = await response.text();
-    throw new Error(`HTTP ${response.status} ${response.statusText}: ${body.slice(0, 500)}`);
+    throw new Error(
+      `HTTP ${response.status} ${response.statusText}: ${sanitizeErrorBody(body.slice(0, 300))}`,
+    );
   }
 
   const data = (await response.json()) as {
