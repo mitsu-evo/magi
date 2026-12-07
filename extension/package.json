@@ -1,0 +1,116 @@
+{
+  "name": "magi-system",
+  "displayName": "MAGI System",
+  "description": "MAGI 3-unit deliberation (consult / plan / review / veto) inside VS Code",
+  "version": "0.1.0",
+  "publisher": "endre",
+  "private": true,
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "magi.consult",
+        "title": "MAGI: 相談 (consult)",
+        "category": "MAGI"
+      },
+      {
+        "command": "magi.plan",
+        "title": "MAGI: 立案 (plan)",
+        "category": "MAGI"
+      },
+      {
+        "command": "magi.review",
+        "title": "MAGI: 審査 (review)",
+        "category": "MAGI"
+      },
+      {
+        "command": "magi.veto",
+        "title": "MAGI: 否決チェック (veto)",
+        "category": "MAGI"
+      },
+      {
+        "command": "magi.setApiKey",
+        "title": "MAGI: APIキーを設定",
+        "category": "MAGI"
+      },
+      {
+        "command": "magi.importEnvFile",
+        "title": "MAGI: .env.local からAPIキーを取り込む",
+        "category": "MAGI"
+      }
+    ],
+    "configuration": {
+      "title": "MAGI",
+      "properties": {
+        "magi.envFile": {
+          "type": "string",
+          "default": "C:\\AI\\MAGI-System\\.env.local",
+          "description": "共有 .env.local のパス（ENV変数より優先度が低いフォールバック）"
+        },
+        "magi.melchior.baseUrl": {
+          "type": "string",
+          "default": "https://opencode.ai/inference/openai/v1",
+          "description": "MELCHIOR のOpenAI互換エンドポイント"
+        },
+        "magi.melchior.model": {
+          "type": "string",
+          "default": "deepseek-v4.1-flash",
+          "description": "MELCHIOR のモデル (推論モデルのため maxTokens は大きめに)"
+        },
+        "magi.melchior.maxTokens": {
+          "type": "number",
+          "default": 12000,
+          "description": "MELCHIOR の最大出力トークン"
+        },
+        "magi.balthasar.baseUrl": {
+          "type": "string",
+          "default": "https://opencode.ai/inference/go/v1",
+          "description": "BALTHASAR のOpenAI互換エンドポイント (OpenCode Go)"
+        },
+        "magi.balthasar.model": {
+          "type": "string",
+          "default": "hy4-flash",
+          "description": "BALTHASAR のモデル (推論モデルのため maxTokens は大きめに)"
+        },
+        "magi.balthasar.maxTokens": {
+          "type": "number",
+          "default": 12000,
+          "description": "BALTHASAR の最大出力トークン"
+        },
+        "magi.casper.baseUrl": {
+          "type": "string",
+          "default": "https://api.commandcode.ai/provider/v1",
+          "description": "CASPER のOpenAI互換エンドポイント"
+        },
+        "magi.casper.model": {
+          "type": "string",
+          "default": "z-ai/glm-5.3-flash",
+          "description": "CASPER のモデル"
+        },
+        "magi.casper.maxTokens": {
+          "type": "number",
+          "default": 1600,
+          "description": "CASPER の最大出力トークン"
+        }
+      }
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build": "node esbuild.mjs",
+    "test": "npm --prefix .. run test:ext",
+    "package": "npx @vscode/vsce package --no-dependencies"
+  },
+  "devDependencies": {
+    "@types/vscode": "^1.90.0",
+    "esbuild": "^0.24.2",
+    "@vscode/vsce": "^3.2.0"
+  }
+}

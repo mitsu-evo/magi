@@ -1,0 +1,12 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "type": "npm",
+      "label": "npm: ext:build",
+      "script": "ext:build",
+      "path": ".",
+      "problemMatcher": []
+    }
+  ]
+}

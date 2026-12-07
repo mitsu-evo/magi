@@ -10,6 +10,10 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "test": "vitest run",
+    "test:ext": "vitest run extension/test",
+    "ext:typecheck": "npm --prefix extension run typecheck",
+    "ext:build": "npm --prefix extension run build",
+    "ext:package": "npm --prefix extension run package",
     "parity": "node scripts/parity.mjs",
     "smoke": "node scripts/live-smoke.mjs"
   },

@@ -1,0 +1,376 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+interface TestState {
+  settings: Record<string, unknown>;
+  secretsMap: Record<string, string | undefined>;
+  secretsAvailable: boolean;
+  inputAnswer: string | undefined;
+  quickPickAnswer: unknown;
+  activeEditor: unknown;
+  selectionText: string | null;
+  registered: Record<string, () => Promise<void>>;
+  openedDocs: Array<{ content: string; language: string }>;
+  errors: Array<{ message: string; options: unknown }>;
+  warnings: Array<{ message: string; options: unknown }>;
+  infos: Array<{ message: string }>;
+  progressTitles: string[];
+}
+
+const state: TestState = vi.hoisted(() => ({
+  settings: {},
+  secretsMap: {},
+  secretsAvailable: true,
+  inputAnswer: undefined,
+  quickPickAnswer: undefined,
+  activeEditor: undefined,
+  selectionText: null,
+  registered: {},
+  openedDocs: [],
+  errors: [],
+  warnings: [],
+  infos: [],
+  progressTitles: [],
+}));
+
+vi.mock("vscode", () => ({
+  window: {
+    get activeTextEditor() {
+      return state.activeEditor;
+    },
+    createOutputChannel: () => ({ appendLine: () => {}, show: () => {} }),
+    showInputBox: async () => state.inputAnswer,
+    showQuickPick: async () => state.quickPickAnswer,
+    showTextDocument: async () => ({}),
+    showErrorMessage: async (message: string, options?: unknown) => {
+      state.errors.push({ message, options });
+      return undefined;
+    },
+    showWarningMessage: async (message: string, options?: unknown) => {
+      state.warnings.push({ message, options });
+      return undefined;
+    },
+    showInformationMessage: async (message: string) => {
+      state.infos.push({ message });
+      return undefined;
+    },
+    withProgress: async (options: { title: string }, task: (p: unknown) => Promise<unknown>) => {
+      state.progressTitles.push(options.title);
+      return task({ report: () => {} });
+    },
+  },
+  workspace: {
+    getConfiguration: () => ({
+      get: <T>(section: string) => state.settings[section] as T,
+    }),
+    openTextDocument: async (options: { content: string; language: string }) => {
+      state.openedDocs.push(options);
+      return { uri: "untitled:untitled-1" };
+    },
+  },
+  commands: {
+    registerCommand: (id: string, callback: () => Promise<void>) => {
+      state.registered[id] = callback;
+      return { dispose: () => {} };
+    },
+  },
+  ProgressLocation: { Window: 1, Notification: 2 },
+}));
+
+import { activate, deactivate } from "../src/extension.js";
+import { chatResponse, stubFetch } from "../../test/helpers.js";
+
+const MISSING_ENV_FILE = "Z:/definitely/missing/.env.local";
+
+function activateExtension() {
+  activate({
+    subscriptions: [] as unknown[],
+    secrets: {
+      get: async (key: string) => (state.secretsAvailable ? state.secretsMap[key] : undefined),
+      store: async (key: string, value: string) => {
+        state.secretsMap[key] = value;
+      },
+    },
+  } as never);
+}
+
+beforeEach(() => {
+  state.settings = { envFile: MISSING_ENV_FILE };
+  state.secretsMap = {};
+  state.secretsAvailable = true;
+  state.inputAnswer = undefined;
+  state.quickPickAnswer = undefined;
+  state.activeEditor = undefined;
+  state.selectionText = null;
+  state.openedDocs = [];
+  state.errors = [];
+  state.warnings = [];
+  state.infos = [];
+  state.progressTitles = [];
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("activate", () => {
+  it("registers all 6 commands", () => {
+    activateExtension();
+    expect(Object.keys(state.registered).sort()).toEqual(
+      [
+        "magi.consult",
+        "magi.importEnvFile",
+        "magi.plan",
+        "magi.review",
+        "magi.setApiKey",
+        "magi.veto",
+      ].sort(),
+    );
+  });
+});
+
+describe("magi.plan command", () => {
+  it("runs the 3 units, opens a Markdown document with the plans", async () => {
+    activateExtension();
+    state.secretsMap = {
+      "magi.melchior.apiKey": "k1",
+      "magi.balthasar.apiKey": "k2",
+      "magi.casper.apiKey": "k3",
+    };
+    state.inputAnswer = "目標テスト";
+    const { calls } = stubFetch(() =>
+      chatResponse({ plan_name: "コマンドパレット先行", summary: "要点", effort: "low" }),
+    );
+
+    await state.registered["magi.plan"]!();
+
+    expect(calls).toHaveLength(3);
+    expect(state.progressTitles).toContain("MAGI: 3ユニットがプランを作成中...");
+    expect(state.openedDocs).toHaveLength(1);
+    const doc = state.openedDocs[0]!;
+    expect(doc.language).toBe("markdown");
+    expect(doc.content).toContain("# MAGI Plan（立案）");
+    expect(doc.content).toContain("## プランA — コマンドパレット先行 (MELCHIOR-1 (科学者))");
+    expect(doc.content).toContain("**工数**: `low`");
+    expect(state.errors).toHaveLength(0);
+  });
+
+  it("shows an actionable error and calls nothing when keys are missing", async () => {
+    activateExtension();
+    state.secretsAvailable = false; // no secrets, no env file keys
+    state.inputAnswer = "目標";
+    const { fetchMock } = stubFetch(() => chatResponse({}));
+
+    await state.registered["magi.plan"]!();
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(state.errors).toHaveLength(1);
+    expect(String(state.errors[0]!.message)).toContain("APIキーが未設定: MELCHIOR, BALTHASAR, CASPER");
+    expect(state.openedDocs).toHaveLength(0);
+  });
+
+  it("does nothing when the user cancels the input box", async () => {
+    activateExtension();
+    state.secretsMap = { "magi.melchior.apiKey": "k1" };
+    state.inputAnswer = undefined;
+    const { fetchMock } = stubFetch(() => chatResponse({}));
+
+    await state.registered["magi.plan"]!();
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(state.openedDocs).toHaveLength(0);
+  });
+
+  it("attaches the selected text to the context after explicit confirmation", async () => {
+    activateExtension();
+    state.secretsMap = {
+      "magi.melchior.apiKey": "k1",
+      "magi.balthasar.apiKey": "k2",
+      "magi.casper.apiKey": "k3",
+    };
+    state.selectionText = "選択されたコード";
+    state.activeEditor = {
+      selection: { isEmpty: false },
+      document: { getText: () => state.selectionText },
+    };
+    state.quickPickAnswer = "選択範囲をコンテキストに含める";
+    state.inputAnswer = "このコードの改善案";
+    const { calls } = stubFetch(() => chatResponse({ summary: "ok" }));
+
+    await state.registered["magi.consult"]!();
+
+    expect(calls).toHaveLength(4); // 3 units + CASPER synthesis
+    for (const call of calls.slice(0, 3)) {
+      const body = JSON.parse(String(call.init.body));
+      expect(body.messages[1].content).toContain("選択されたコード");
+    }
+  });
+
+  it("sends an empty context when the user declines the selection", async () => {
+    activateExtension();
+    state.secretsMap = {
+      "magi.melchior.apiKey": "k1",
+      "magi.balthasar.apiKey": "k2",
+      "magi.casper.apiKey": "k3",
+    };
+    state.selectionText = "選択されたコード";
+    state.activeEditor = {
+      selection: { isEmpty: false },
+      document: { getText: () => state.selectionText },
+    };
+    state.quickPickAnswer = "含めない（コンテキストなしで実行）";
+    state.inputAnswer = "相談";
+    const { calls } = stubFetch(() => chatResponse({ summary: "ok" }));
+
+    await state.registered["magi.consult"]!();
+
+    expect(calls).toHaveLength(4); // 3 units + CASPER synthesis
+    const body = JSON.parse(String(calls[0]!.init.body));
+    expect(body.messages[1].content).not.toContain("選択されたコード");
+    expect(body.messages[1].content).toContain("(なし)");
+  });
+});
+
+describe("magi.veto command", () => {
+  it("shows a modal warning when BALTHASAR vetoes", async () => {
+    activateExtension();
+    state.secretsMap = {
+      "magi.melchior.apiKey": "k1",
+      "magi.balthasar.apiKey": "k2",
+      "magi.casper.apiKey": "k3",
+    };
+    state.inputAnswer = "危険な操作";
+    stubFetch((_call, index) =>
+      chatResponse(
+        [
+          { vote: "APPROVE", reason: "ok" },
+          { vote: "REJECT", reason: "不可逆" },
+          { vote: "APPROVE", reason: "問題なし" },
+        ][index],
+      ),
+    );
+
+    await state.registered["magi.veto"]!();
+
+    expect(state.openedDocs).toHaveLength(1);
+    expect(state.openedDocs[0]!.content).toContain("## 判定: 🚫 **否決**");
+    expect(state.warnings).toHaveLength(1);
+    expect(String(state.warnings[0]!.message)).toContain("MAGI否決");
+    expect(state.warnings[0]!.options).toMatchObject({ modal: true });
+    expect(String(JSON.stringify(state.warnings[0]!.options))).toContain("不可逆");
+  });
+
+  it("shows no modal on APPROVE", async () => {
+    activateExtension();
+    state.secretsMap = {
+      "magi.melchior.apiKey": "k1",
+      "magi.balthasar.apiKey": "k2",
+      "magi.casper.apiKey": "k3",
+    };
+    state.inputAnswer = "無害な操作";
+    stubFetch(() => chatResponse({ vote: "APPROVE", reason: "可逆" }));
+
+    await state.registered["magi.veto"]!();
+
+    expect(state.warnings).toHaveLength(0);
+    expect(state.openedDocs[0]!.content).toContain("## 判定: ✅ **承認**");
+  });
+});
+
+describe("magi.review command", () => {
+  it("reviews the selection and warns on critical", async () => {
+    activateExtension();
+    state.secretsMap = {
+      "magi.melchior.apiKey": "k1",
+      "magi.balthasar.apiKey": "k2",
+      "magi.casper.apiKey": "k3",
+    };
+    state.selectionText = "const x = 1;";
+    state.activeEditor = {
+      selection: { isEmpty: false },
+      document: { getText: () => state.selectionText },
+    };
+    state.inputAnswer = "安全性"; // used as `focus`
+    stubFetch((_call, index) =>
+      chatResponse(
+        [
+          { findings: [{ severity: "high", title: "t" }], overall: "critical" },
+          { findings: [], overall: "ok" },
+          { findings: [], overall: "ok" },
+        ][index],
+      ),
+    );
+
+    await state.registered["magi.review"]!();
+
+    expect(state.openedDocs).toHaveLength(1);
+    expect(state.openedDocs[0]!.content).toContain("🚨 **CRITICAL**（指摘 1件）");
+    expect(state.warnings).toHaveLength(1);
+    expect(String(state.warnings[0]!.message)).toContain("CRITICAL");
+  });
+});
+
+describe("magi.setApiKey command", () => {
+  it("stores the key into SecretStorage under the unit's key", async () => {
+    activateExtension();
+    state.quickPickAnswer = { label: "MELCHIOR-1 (科学者)", unit: "MELCHIOR" };
+    state.inputAnswer = "sk-test-123";
+
+    await state.registered["magi.setApiKey"]!();
+
+    expect(state.secretsMap["magi.melchior.apiKey"]).toBe("sk-test-123");
+    expect(state.infos[0]!.message).toContain("保存しました");
+  });
+
+  it("aborts silently when no key is typed", async () => {
+    activateExtension();
+    state.quickPickAnswer = { label: "MELCHIOR-1 (科学者)", unit: "MELCHIOR" };
+    state.inputAnswer = undefined;
+
+    await state.registered["magi.setApiKey"]!();
+
+    expect(state.secretsMap["magi.melchior.apiKey"]).toBeUndefined();
+  });
+});
+
+describe("magi.importEnvFile command", () => {
+  it("imports keys from the configured env file into SecretStorage", async () => {
+    activateExtension();
+    const fs = await import("node:fs");
+    const os = await import("node:os");
+    const path = await import("node:path");
+    const file = path.join(os.tmpdir(), `magi-import-${Date.now()}.env`);
+    fs.writeFileSync(file, "MELCHIOR_API_KEY=env-k1\nCASPER_API_KEY=env-k3\n", "utf-8");
+    state.settings = { envFile: file };
+    state.quickPickAnswer = [
+      { label: "MELCHIOR-1 (科学者)", detail: "", unit: "MELCHIOR" },
+    ];
+
+    try {
+      await state.registered["magi.importEnvFile"]!();
+      expect(state.secretsMap["magi.melchior.apiKey"]).toBe("env-k1");
+      expect(state.secretsMap["magi.casper.apiKey"]).toBeUndefined(); // not selected
+      expect(state.infos[0]!.message).toContain("1 ユニット");
+    } finally {
+      fs.unlinkSync(file);
+    }
+  });
+});
+
+describe("deactivate", () => {
+  it("clears the secret storage reference", () => {
+    activateExtension();
+    deactivate();
+    // after deactivate, commands that need secrets report a configuration error
+    state.secretsMap = {
+      "magi.melchior.apiKey": "k1",
+      "magi.balthasar.apiKey": "k2",
+      "magi.casper.apiKey": "k3",
+    };
+    state.inputAnswer = "x";
+    stubFetch(() => chatResponse({}));
+    return state.registered["magi.plan"]!().then(() => {
+      expect(state.errors).toHaveLength(1);
+      expect(String(state.errors[0]!.message)).toContain("APIキーが未設定");
+    });
+  });
+});
