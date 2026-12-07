@@ -1,0 +1,156 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { magiReview, magiVeto } from "../src/core/engine.js";
+import { normalizeVoteResult, vetoDecision } from "../src/core/veto.js";
+import { aggregateReview } from "../src/core/review.js";
+import { UNITS } from "../src/core/types.js";
+import { chatResponse, fakeConfigs, stubFetch } from "./helpers.js";
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("vetoDecision (pure)", () => {
+  it("gives BALTHASAR's REJECT a single-vote veto", () => {
+    expect(
+      vetoDecision({
+        MELCHIOR: { vote: "APPROVE", reason: "ok" },
+        BALTHASAR: { vote: "REJECT", reason: "危険" },
+        CASPER: { vote: "APPROVE", reason: "ok" },
+      }),
+    ).toBe("REJECT (BALTHASAR veto)");
+  });
+
+  it("requires 2+ of the same non-ABSTAIN vote", () => {
+    expect(
+      vetoDecision({
+        MELCHIOR: { vote: "APPROVE", reason: "" },
+        BALTHASAR: { vote: "APPROVE", reason: "" },
+        CASPER: { vote: "ABSTAIN", reason: "" },
+      }),
+    ).toBe("APPROVE");
+    expect(
+      vetoDecision({
+        MELCHIOR: { vote: "REJECT", reason: "" },
+        BALTHASAR: { vote: "ABSTAIN", reason: "" },
+        CASPER: { vote: "REJECT", reason: "" },
+      }),
+    ).toBe("REJECT");
+  });
+
+  it("returns DEADLOCK on split or all-ABSTAIN", () => {
+    const deadlock = {
+      MELCHIOR: { vote: "APPROVE", reason: "" },
+      BALTHASAR: { vote: "ABSTAIN", reason: "" },
+      CASPER: { vote: "REJECT", reason: "" },
+    } as const;
+    expect(vetoDecision({ ...deadlock })).toBe("DEADLOCK");
+    const allAbstain = {
+      MELCHIOR: { vote: "ABSTAIN", reason: "" },
+      BALTHASAR: { vote: "ABSTAIN", reason: "" },
+      CASPER: { vote: "ABSTAIN", reason: "" },
+    } as const;
+    expect(vetoDecision({ ...allAbstain })).toBe("DEADLOCK");
+  });
+});
+
+describe("normalizeVoteResult (pure)", () => {
+  it("keeps valid votes and defaults unknown/missing ones to ABSTAIN", () => {
+    expect(normalizeVoteResult({ vote: "APPROVE", reason: "r" })).toEqual({ vote: "APPROVE", reason: "r" });
+    expect(normalizeVoteResult({ vote: "MAYBE", reason: "x" })).toEqual({ vote: "ABSTAIN", reason: "x" });
+    expect(normalizeVoteResult(null)).toEqual({ vote: "ABSTAIN", reason: "" });
+    expect(normalizeVoteResult({})).toEqual({ vote: "ABSTAIN", reason: "" });
+  });
+});
+
+describe("aggregateReview (pure)", () => {
+  it("aggregates findings and overall across units", () => {
+    expect(
+      aggregateReview([
+        { result: { findings: [{}], overall: "critical" } },
+        { result: { findings: [{}, {}], overall: "issues" } },
+        { result: {} },
+      ]),
+    ).toEqual({ overall: "critical", totalFindings: 3 });
+    expect(
+      aggregateReview([
+        { result: { findings: [{}], overall: "issues" } },
+        { result: {} },
+        { result: {} },
+      ]),
+    ).toEqual({ overall: "issues", totalFindings: 1 });
+    expect(aggregateReview([{ result: {} }, { result: {} }, { result: {} }])).toEqual({
+      overall: "ok",
+      totalFindings: 0,
+    });
+  });
+});
+
+describe("magiVeto", () => {
+  it("parses 3 unit votes and applies the majority/veto rules", async () => {
+    const { calls } = stubFetch((_call, index) =>
+      chatResponse([
+        { vote: "APPROVE", reason: "可逆" },
+        { vote: "REJECT", reason: "不可逆" },
+        { vote: "APPROVE", reason: "ok" },
+      ][index]),
+    );
+    const result = await magiVeto(fakeConfigs(), "dist/ を削除", "git管理外");
+    expect(calls).toHaveLength(3);
+    expect(result.mode).toBe("veto");
+    expect(result.verdict).toBe("REJECT (BALTHASAR veto)");
+    expect(Object.keys(result.votes)).toEqual([...UNITS]);
+    expect(result.votes.MELCHIOR).toEqual({ vote: "APPROVE", reason: "可逆" });
+    expect(result.votes.BALTHASAR).toEqual({ vote: "REJECT", reason: "不可逆" });
+  });
+
+  it("treats a failing unit as ABSTAIN without dropping the vote", async () => {
+    stubFetch((_call, index) => (index === 2 ? new Response("down", { status: 503 }) : chatResponse({ vote: "APPROVE" })));
+    const result = await magiVeto(fakeConfigs(), "操作");
+    expect(result.votes.CASPER.vote).toBe("ABSTAIN");
+    expect(String(result.votes.CASPER.reason)).toContain("呼び出しに失敗");
+    expect(result.verdict).toBe("APPROVE"); // MELCHIOR + BALTHASAR approved
+  });
+
+  it("normalizes invalid vote strings to ABSTAIN", async () => {
+    stubFetch(() => chatResponse({ vote: "WHATEVER", reason: "x" }));
+    const result = await magiVeto(fakeConfigs(), "操作");
+    expect(result.verdict).toBe("DEADLOCK");
+  });
+});
+
+describe("magiReview", () => {
+  it("aggregates 3 unit reviews into overall/totalFindings", async () => {
+    const { calls } = stubFetch((_call, index) =>
+      chatResponse(
+        [
+          { findings: [{ severity: "high", title: "t1", detail: "d", suggestion: "s" }], overall: "critical" },
+          { findings: [{ severity: "low", title: "t2", detail: "d", suggestion: "s" }], overall: "issues" },
+          { findings: [], overall: "ok" },
+        ][index],
+      ),
+    );
+    const result = await magiReview(fakeConfigs(), "コード本体", "安全性");
+    expect(calls).toHaveLength(3);
+    expect(result.mode).toBe("review");
+    expect(result.overall).toBe("critical");
+    expect(result.totalFindings).toBe(2);
+    expect(result.units.map((u) => u.unit)).toEqual([...UNITS]);
+    expect(result.units[2]!.result).toEqual({ findings: [], overall: "ok" });
+  });
+
+  it("returns ok with zero findings when every unit fails or replies unparseable", async () => {
+    stubFetch(() => new Response("down", { status: 500 }));
+    const result = await magiReview(fakeConfigs(), "対象");
+    expect(result.overall).toBe("ok");
+    expect(result.totalFindings).toBe(0);
+    expect(String(result.units[0]!.result.error)).toContain("HTTP 500");
+  });
+
+  it("falls back to empty findings when a unit replies with non-JSON text", async () => {
+    stubFetch((_call, index) => (index === 1 ? chatResponse("素の文章") : chatResponse({ findings: [{}], overall: "issues" })));
+    const result = await magiReview(fakeConfigs(), "対象");
+    expect(result.overall).toBe("issues");
+    expect(result.totalFindings).toBe(2); // MELCHIOR + CASPER each contributed 1 finding
+    expect(result.units[1]!.result).toEqual({ findings: [], overall: "ok" });
+  });
+});

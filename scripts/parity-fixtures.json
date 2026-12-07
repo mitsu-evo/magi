@@ -15,6 +15,103 @@
     { "name": "whitespace only", "text": "   " },
     { "name": "japanese values", "text": "{\"summary\": \"要点「要点」\", \"risks\": [\"リスク1\", \"リスク2\"]}" }
   ],
+  "vetoNormalize": [
+    { "name": "valid approve", "parsed": { "vote": "APPROVE", "reason": "r" } },
+    { "name": "valid reject", "parsed": { "vote": "REJECT", "reason": "危険" } },
+    { "name": "valid abstain", "parsed": { "vote": "ABSTAIN", "reason": "判断保留" } },
+    { "name": "invalid vote", "parsed": { "vote": "MAYBE", "reason": "x" } },
+    { "name": "missing reason", "parsed": { "vote": "APPROVE" } },
+    { "name": "null parsed", "parsed": null },
+    { "name": "empty parsed", "parsed": {} }
+  ],
+  "veto": [
+    {
+      "name": "balthasar veto wins over 2 approve",
+      "votes": {
+        "MELCHIOR": { "vote": "APPROVE", "reason": "可逆" },
+        "BALTHASAR": { "vote": "REJECT", "reason": "不可逆" },
+        "CASPER": { "vote": "APPROVE", "reason": "問題なし" }
+      }
+    },
+    {
+      "name": "two approve one abstain",
+      "votes": {
+        "MELCHIOR": { "vote": "APPROVE", "reason": "ok" },
+        "BALTHASAR": { "vote": "APPROVE", "reason": "ok" },
+        "CASPER": { "vote": "ABSTAIN", "reason": "保留" }
+      }
+    },
+    {
+      "name": "two reject",
+      "votes": {
+        "MELCHIOR": { "vote": "REJECT", "reason": "危険" },
+        "BALTHASAR": { "vote": "ABSTAIN", "reason": "保留" },
+        "CASPER": { "vote": "REJECT", "reason": "危険" }
+      }
+    },
+    {
+      "name": "split deadlock",
+      "votes": {
+        "MELCHIOR": { "vote": "APPROVE", "reason": "ok" },
+        "BALTHASAR": { "vote": "REJECT", "reason": "危険" },
+        "CASPER": { "vote": "ABSTAIN", "reason": "保留" }
+      }
+    },
+    {
+      "name": "all abstain deadlock",
+      "votes": {
+        "MELCHIOR": { "vote": "ABSTAIN", "reason": "" },
+        "BALTHASAR": { "vote": "ABSTAIN", "reason": "" },
+        "CASPER": { "vote": "ABSTAIN", "reason": "" }
+      }
+    },
+    {
+      "name": "three approve",
+      "votes": {
+        "MELCHIOR": { "vote": "APPROVE", "reason": "ok" },
+        "BALTHASAR": { "vote": "APPROVE", "reason": "ok" },
+        "CASPER": { "vote": "APPROVE", "reason": "ok" }
+      }
+    }
+  ],
+  "review": [
+    {
+      "name": "no findings ok",
+      "units": [
+        { "findings": [], "overall": "ok" },
+        { "findings": [], "overall": "ok" },
+        { "findings": [], "overall": "ok" }
+      ]
+    },
+    {
+      "name": "findings issues",
+      "units": [
+        { "findings": [{ "severity": "low", "title": "t1" }], "overall": "issues" },
+        { "findings": [{ "severity": "medium", "title": "t2" }, { "severity": "low", "title": "t3" }], "overall": "issues" },
+        { "findings": [], "overall": "ok" }
+      ]
+    },
+    {
+      "name": "critical dominates empty findings",
+      "units": [
+        { "findings": [], "overall": "critical" },
+        { "findings": [], "overall": "ok" },
+        { "findings": [], "overall": "ok" }
+      ]
+    },
+    {
+      "name": "critical with findings",
+      "units": [
+        { "findings": [{ "severity": "high", "title": "t1" }], "overall": "critical" },
+        { "findings": [{ "severity": "low", "title": "t2" }, { "severity": "low", "title": "t3" }], "overall": "issues" },
+        { "findings": [], "overall": "ok" }
+      ]
+    },
+    {
+      "name": "missing keys treated as empty",
+      "units": [{}, { "findings": [{ "severity": "low", "title": "t" }], "overall": "issues" }, {}]
+    }
+  ],
   "envfile": [
     { "name": "basic", "bom": false, "content": "A=1\nB = two\n" },
     { "name": "comments and no-equals", "bom": false, "content": "\n# comment\nNOEQUALS\nA=1\n" },

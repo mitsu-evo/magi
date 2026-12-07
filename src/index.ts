@@ -16,7 +16,11 @@ export {
   PLAN_SYSTEM_EXTRA,
   PLAN_USER_SUFFIX,
 } from "./core/prompts.js";
-export { magiConsult, magiPlan } from "./core/engine.js";
+export { magiConsult, magiPlan, magiReview, magiVeto } from "./core/engine.js";
+export { normalizeVoteResult, vetoDecision, VOTE_VALUES } from "./core/veto.js";
+export type { VoteValue, UnitVote, Votes } from "./core/veto.js";
+export { aggregateReview } from "./core/review.js";
+export type { ReviewAggregate } from "./core/review.js";
 export {
   SESSION_ID,
   CLIENT_HEADERS,
@@ -31,5 +35,7 @@ export type {
   ConsultResult,
   PlanEntry,
   PlanResult,
+  ReviewResult,
+  VetoResult,
 } from "./core/types.js";
 export { UNITS, PLAN_LETTERS } from "./core/types.js";

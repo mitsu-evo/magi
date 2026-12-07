@@ -12,6 +12,8 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { extractFirstJsonObject } from "../dist/core/json.js";
 import { loadEnvFileInto } from "../dist/core/envfile.js";
+import { normalizeVoteResult, vetoDecision } from "../dist/core/veto.js";
+import { aggregateReview } from "../dist/core/review.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const fixturesPath = path.join(here, "parity-fixtures.json");
@@ -54,6 +56,25 @@ fixtures.envfile.forEach((fixture, index) => {
   loadEnvFileInto(env, file);
   fs.unlinkSync(file);
   check("envfile", fixture.name, expected.envfile[index], env);
+});
+
+console.log("vetoNormalize (server.py magi_veto vote parsing vs TS normalizeVoteResult):");
+fixtures.vetoNormalize.forEach((fixture, index) => {
+  check("vetoNormalize", fixture.name, expected.vetoNormalize[index], normalizeVoteResult(fixture.parsed));
+});
+
+console.log("veto (server.py magi_veto majority vs TS vetoDecision):");
+fixtures.veto.forEach((fixture, index) => {
+  check("veto", fixture.name, expected.veto[index], vetoDecision(fixture.votes));
+});
+
+console.log("review (server.py magi_review aggregation vs TS aggregateReview):");
+fixtures.review.forEach((fixture, index) => {
+  const actual = aggregateReview(fixture.units.map((u) => ({ result: u })));
+  check("review", fixture.name, expected.review[index], {
+    overall: actual.overall,
+    total_findings: actual.totalFindings,
+  });
 });
 
 if (failures > 0) {

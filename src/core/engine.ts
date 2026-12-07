@@ -2,17 +2,23 @@ import type {
   ConsultResult,
   MagiDict,
   PlanResult,
+  ReviewResult,
   UnitConfig,
   UnitId,
+  VetoResult,
 } from "./types.js";
 import { PLAN_LETTERS, UNITS } from "./types.js";
 import { extractFirstJsonObject } from "./json.js";
+import { aggregateReview } from "./review.js";
+import { normalizeVoteResult, vetoDecision, Votes } from "./veto.js";
 import {
   CONSULT_SYNTHESIS_EXTRA,
   CONSULT_SYSTEM_EXTRA,
   PLAN_SYSTEM_EXTRA,
   PLAN_USER_SUFFIX,
+  REVIEW_SYSTEM_EXTRA,
   ROLE_PROMPT,
+  VETO_SYSTEM_EXTRA,
 } from "./prompts.js";
 import { CLIENT_HEADERS, chatCompletion } from "../providers/openaiCompatible.js";
 
@@ -124,4 +130,73 @@ export async function magiPlan(
   });
 
   return { mode: "plan", plans };
+}
+
+/**
+ * 審査モード: 同じ対象を3ユニット(MELCHIOR=正確性, BALTHASAR=安全/倫理,
+ * CASPER=品質/実用性)で視点違いレビューし、指摘を統合して返す。
+ * 差異: Python版は review のみ max_tokens=2000 を別途使用していたが、
+ * TSコアはユニット別 maxTokens 設定に統一（推論モデル対策）。
+ */
+export async function magiReview(
+  configs: Record<UnitId, UnitConfig>,
+  subject: string,
+  focus = "",
+): Promise<ReviewResult> {
+  const userMessage = `## 対象\n${subject}\n\n## 重点\n${focus || "(指定なし)"}`;
+
+  const settled = await Promise.allSettled(
+    UNITS.map((unit) => callUnit(unit, configs[unit], REVIEW_SYSTEM_EXTRA, userMessage)),
+  );
+
+  const units = UNITS.map((unit, index) => {
+    const run = settled[index]!;
+    const model = configs[unit].model;
+    if (run.status !== "fulfilled") {
+      return {
+        unit,
+        model,
+        result: { findings: [], overall: "ok", error: errorMessage(run.reason) },
+      };
+    }
+    const parsed = extractFirstJsonObject(run.value);
+    return { unit, model, result: parsed ?? { findings: [], overall: "ok" } };
+  });
+
+  const aggregate = aggregateReview(units);
+  return {
+    mode: "review",
+    overall: aggregate.overall,
+    totalFindings: aggregate.totalFindings,
+    units,
+  };
+}
+
+/**
+ * 否決モード(多数決): 破壊的・不可逆な操作の実行前ゲート。
+ * BALTHASARのREJECTは一票否決（vetoDecision 純関数で判定）。
+ * ユニット呼び出しに失敗した場合は ABSTAIN として扱う。
+ */
+export async function magiVeto(
+  configs: Record<UnitId, UnitConfig>,
+  action: string,
+  context = "",
+): Promise<VetoResult> {
+  const userMessage = `## 提案された操作\n${action}\n\n## 影響・補足\n${context || "(なし)"}`;
+
+  const settled = await Promise.allSettled(
+    UNITS.map((unit) => callUnit(unit, configs[unit], VETO_SYSTEM_EXTRA, userMessage)),
+  );
+
+  const votes = {} as Votes;
+  UNITS.forEach((unit, index) => {
+    const run = settled[index]!;
+    if (run.status !== "fulfilled") {
+      votes[unit] = { vote: "ABSTAIN", reason: `(呼び出しに失敗: ${errorMessage(run.reason)})` };
+      return;
+    }
+    votes[unit] = normalizeVoteResult(extractFirstJsonObject(run.value));
+  });
+
+  return { mode: "veto", verdict: vetoDecision(votes), votes };
 }

@@ -42,3 +42,16 @@ export interface PlanResult {
   mode: "plan";
   plans: PlanEntry[];
 }
+
+export interface ReviewResult {
+  mode: "review";
+  overall: "ok" | "issues" | "critical";
+  totalFindings: number;
+  units: UnitOutcome[];
+}
+
+export interface VetoResult {
+  mode: "veto";
+  verdict: string;
+  votes: Record<UnitId, { vote: string; reason: string }>;
+}

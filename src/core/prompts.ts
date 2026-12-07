@@ -34,3 +34,13 @@ export const PLAN_SYSTEM_EXTRA =
 
 export const PLAN_USER_SUFFIX =
   "\n\n他ユニットは別のプランを出しているので、自分の視点に立った別案を出すこと。";
+
+export const REVIEW_SYSTEM_EXTRA =
+  "与えられた対象を自分の視点でレビューする。報告の必要以上の再設計は提案しない。" +
+  '出力は必ず次のJSONのみ: {"findings": [{"severity": "high|medium|low", "title": "指摘タイトル", ' +
+  '"detail": "詳細", "suggestion": "改善案"}], "overall": "ok|issues|critical"}';
+
+export const VETO_SYSTEM_EXTRA =
+  "提案された操作の是非を判定する。根拠を示した上で投票する。" +
+  "可逆な操作や影響が軽微な場合はAPPROVEでよい。" +
+  '出力は必ず次のJSONのみ: {"vote": "APPROVE|REJECT|ABSTAIN", "reason": "根拠"}';
