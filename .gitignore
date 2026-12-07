@@ -1,5 +1,7 @@
 node_modules/
 dist/
 extension/out/
+extension/README.md
+extension/LICENSE
 *.vsix
 *.log

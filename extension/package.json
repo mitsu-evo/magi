@@ -188,6 +188,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "build": "node esbuild.mjs",
     "test": "npm --prefix .. run test:ext",
+    "prepackage": "node scripts/prepare-package.mjs",
     "package": "npx @vscode/vsce package --no-dependencies"
   },
   "devDependencies": {
