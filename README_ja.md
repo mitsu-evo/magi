@@ -127,7 +127,7 @@ npm run mcp:security # HTTP認証 / Host / Origin / ボディ上限
 
 ```bash
 npm run ext:package
-code --install-extension extension/magi-system-0.2.1.vsix
+code --install-extension extension/magi-0.2.1.vsix
 ```
 
 コマンド: 相談 / 立案 / 審査 / 否決チェック / APIキー設定 / `.env.local` 取り込み /

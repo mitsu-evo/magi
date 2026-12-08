@@ -1,9 +1,9 @@
 {
-  "name": "magi-system",
+  "name": "magi",
   "displayName": "MAGI",
   "description": "Three LLM advisors, one verdict: consult, plan, review and veto from the command palette.",
   "version": "0.2.1",
-  "publisher": "endre",
+  "publisher": "mitsu-evo",
   "license": "MIT",
   "repository": {
     "type": "git",

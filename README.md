@@ -132,7 +132,7 @@ npm run mcp:security # HTTP auth / Host / Origin / body caps
 
 ```bash
 npm run ext:package
-code --install-extension extension/magi-system-0.2.1.vsix
+code --install-extension extension/magi-0.2.1.vsix
 ```
 
 Commands: consult, plan, review, veto, key setup, `.env.local` import, history,
