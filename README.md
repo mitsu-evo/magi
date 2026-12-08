@@ -2,6 +2,8 @@
 
 **Three LLM advisors, one verdict.**
 
+[日本語版 README はこちら](README_ja.md)
+
 Three models with distinct priorities deliberate in parallel and return a
 single structured answer: a consultation, alternative plans, a
 multi-perspective audit, or a pre-flight vote on a destructive action.
@@ -242,6 +244,8 @@ npm run mcp:live        # real API call (costs money)
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the invariants the code must keep,
 and [CHANGELOG.md](CHANGELOG.md) for the change history.
+
+[日本語版 README](README_ja.md) also available.
 
 ## License
 
