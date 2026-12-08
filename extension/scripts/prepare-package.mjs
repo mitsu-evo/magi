@@ -23,7 +23,7 @@ for (const name of ["README.md", "LICENSE"]) {
   }
 }
 
-const skillSource = path.join(root, "skill", "SKILL.md");
+const skillSource = path.join(root, "skill", "magi", "SKILL.md");
 const skillTarget = path.join(here, "..", "skill", "SKILL.md");
 if (fs.existsSync(skillSource)) {
   fs.mkdirSync(path.dirname(skillTarget), { recursive: true });

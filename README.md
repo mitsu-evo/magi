@@ -6,6 +6,8 @@
 2. [Installation](#2-installation)
 3. [Usage](#3-usage)
 
+**Japanese README**: [README_ja.md](README_ja.md) — 日本語版はこちら。
+
 ---
 
 ## 1. Overview
@@ -29,6 +31,32 @@ that model once.
 | **Structured output enforced** | `response_format: json_object` is requested by default, non-JSON replies are retried once, and truncated JSON is repaired and flagged. Flash models become reliable structured-output sources. |
 | **Fail-closed aggregation** | A truncated, repaired or missing reply can never read as "ok". Unknown severities are treated as `high`. The second seat's rejection vetoes destructive actions even if it dies mid-call. |
 | **One core, three surfaces** | The same TypeScript core powers a **VS Code extension** and an **MCP server** (stdio + stateless HTTP), plus a CI gate script. |
+
+### The VS Code sidebar (MAGI window)
+
+The extension ships a full deliberation UI in the activity-bar MAGI view:
+
+- **Session tabs** — every run gets a tab; deliberations run **in parallel** and
+  each tab shows its own live progress (per-seat 🔄/✅/⚠️ states, consult
+  synthesis, veto verdict). Runs started from other clients (e.g. OpenCode via
+  the MCP server's `GET /live`) appear as tabs too.
+- **Input bar** at the bottom, Kilo Code-style density:
+  - **＋ 新規セッション** above the text box (`Ctrl+Enter` to submit)
+  - a **mode** picker (相談 / 立案 / 審査 / 否決) next to 履歴 and ログ
+  - one **model picker per seat** (M / B / C), populated from each endpoint's
+    `GET /models`, plus a **推論強度 (reasoning effort)** toggle row per seat —
+    sent as `reasoning_effort` where the provider supports it
+  - a **settings page** (gear icon) with per-seat URL / model / API key fields
+- **Result panel**: finished runs open as a rendered webview (tables, lists,
+  code blocks) with **save as Markdown** / **copy** buttons; history reopens
+  the same way.
+- Commands (consult/plan/review/veto/history/log) are also on the tab
+  toolbar and the status-bar menu.
+
+Key/URL pairing is enforced: a key is only ever sent to the endpoint it was
+configured for (settings key → settings URL, env key → env URL, SecretStorage
+key → built-in URL only), and the deliberation path and the model-list fetch
+share one rule.
 
 ### The three seats
 
@@ -104,14 +132,19 @@ npm run mcp:security # HTTP auth / Host / Origin / body caps
 
 ```bash
 npm run ext:package
-code --install-extension extension/magi-system-0.2.0.vsix
+code --install-extension extension/magi-system-0.2.1.vsix
 ```
 
 Commands: consult, plan, review, veto, key setup, `.env.local` import, history,
-output log. Keybindings `Ctrl+Alt+C/P/R`, plus an editor context menu and a
-status bar entry. Settings live under `magi.*` in `settings.json`; API keys go
-to SecretStorage. The extension calls the core directly — the MCP server is
-**not** needed for it.
+output log, **SKILL.md installer** (for MCP-capable agents), plus the sidebar
+deliberation window described in [1. Overview](#1-overview). Keybindings
+`Ctrl+Alt+C/P/R`, an editor context menu and a status bar entry. Settings live
+under `magi.*` in `settings.json`. **Recommended key storage is
+SecretStorage** (`MAGI: APIキーを設定`); the extension also accepts a
+`machine`-scoped `magi.<unit>.apiKey` settings entry, which is stored in
+**plaintext** in your user settings, never synced by Settings Sync, and must
+never be placed in workspace/shared settings. The extension calls the core
+directly — the MCP server is **not** needed for it.
 
 ### 2.6 OpenCode
 
@@ -197,15 +230,18 @@ concurrency at 4 requests.
 
 | Tool | Arguments | Returns |
 |---|---|---|
-| `magi_consult` | `topic`, `context?` | `{mode, synthesis, units}` |
-| `magi_plan` | `topic`, `context?` | `{mode, plans[]}` |
-| `magi_review` | `subject`, `focus?` | `{mode, overall, totalFindings, units}` |
-| `magi_veto` | `action`, `context?` | `{mode, verdict, votes}` |
-| `magi_config` | `action` (`show`/`set`/`reload`), `key?`, `value?` | Settings display / change / reload |
+| `magi_consult` | `topic`, `context?`, `sessionId?`, `participants?` | `{mode, synthesis, units}` |
+| `magi_plan` | `topic`, `context?`, `sessionId?`, `participants?` | `{mode, plans[]}` |
+| `magi_review` | `subject`, `focus?`, `sessionId?`, `participants?` | `{mode, overall, totalFindings, units}` |
+| `magi_veto` | `action`, `context?`, `sessionId?`, `participants?` | `{mode, verdict, votes}` |
+| `magi_live` | `sessionId?` | All session progress (or one session) |
+| `magi_config` | `action` (`show`/`set`/`reload`/`snippet`), `key?`, `value?` | Settings display / change / reload / install snippets |
 
 Input limits: `subject` 60 K, `topic` 8 K, `context` 20 K characters; review
 subjects above 45 K are auto-compressed (risk comments kept, omissions
-declared).
+declared). `sessionId` names a live session so parallel runs stay apart;
+`participants` narrows the run to a subset of the three seats (veto always
+keeps BALTHASAR — the veto seat cannot be deselected).
 
 ### 3.2 Configure from the chat UI
 
@@ -228,9 +264,10 @@ Code extension's SecretStorage import.
 | Command | What it does |
 |---|---|
 | `MAGI: MCPトランスポートを切替` | Flips `magi.mcp.transport` (stdio ↔ http); offers to start/stop the HTTP server accordingly |
-| `MAGI: MCP HTTPサーバーを起動 / 停止` | Runs `node dist/mcp/server.js --transport http` as a managed child process; the status bar shows `📡 MAGI http` while it runs |
+| `MAGI: MCP HTTPサーバーを起動 / 停止` | Runs `node dist/mcp/server.js --transport http` as a **detached process** that survives the VS Code exit; run state is detected via `/healthz`, stderr is logged to the extension storage, and the PID is recorded. Stop verifies the target before killing: only a process whose command line is the MAGI `server.js` (or the recorded PID) is stopped — an unrelated listener on that port is **refused**, not killed. The server binds to loopback unless `magi.mcp.host` is explicitly changed (non-loopback requires `MAGI_MCP_TOKEN`), and the actual bind is logged at startup. |
 | `MAGI: MCP設定スニペットをコピー` | Pick a destination (OpenCode / Claude Desktop / Claude Code / Codex / HTTP URL) — the matching config snippet for the current transport is copied to the clipboard, ready to paste into the target JSON |
 | `MAGI: MCP導入ガイドを開く` | Opens a settings-style panel showing **all harness snippets at once**, with a transport toggle and a copy button per block |
+| `MAGI: 審議パネルを開く` | Focuses the sidebar deliberation window |
 
 Related settings: `magi.mcp.transport`, `magi.mcp.host`, `magi.mcp.port`,
 `magi.mcp.serverPath` (defaults to `<repo>/dist/mcp/server.js`).
@@ -271,14 +308,14 @@ aspirational:
 
 | Control | Behaviour |
 |---|---|
-| Fail-closed veto | Second seat unavailable/unparseable → `REJECT` |
+| Fail-closed veto | Second seat unavailable/unparseable → `REJECT`; the veto seat is enforced in the core even when `participants` narrows the run |
 | Fail-closed JSON | Repaired output never reads as `ok`; unknown severities are `high` |
 | HTTPS + allow-list | Unknown hosts refused; redirects rejected |
 | Host / Origin check | DNS rebinding and browser-originated requests rejected |
 | Input limits | 2 MB body; subject 60 K / topic 8 K / context 20 K |
 | Concurrency | 4 in-flight, then 503 |
 | Error handling | Generic client errors; masked details in the log |
-| Secrets | SecretStorage, key-value masking, overwrite confirmation |
+| Secrets | SecretStorage, key-value masking, overwrite confirmation; a key is never sent to an endpoint it was not configured for (enforced for both deliberation runs and model-list fetches) |
 | Headers | OpenCode session headers only to `opencode.ai` |
 
 Full threat model: [SECURITY.md](SECURITY.md).
@@ -287,7 +324,7 @@ Full threat model: [SECURITY.md](SECURITY.md).
 
 ```bash
 npm run build           # core + dist/mcp
-npm test                # 158 offline tests
+npm test                # 200 offline tests (core) + 60 extension tests
 npm run mcp:smoke       # protocol check, no LLM calls
 npm run mcp:security    # HTTP auth / Host / Origin / body caps
 npm run compress:bench  # compression profile (node --expose-gc)

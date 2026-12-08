@@ -1443,13 +1443,19 @@ function skillTargets(): SkillTarget[] {
       detail: path.join("~", ".claude", "skills", "magi", "SKILL.md"),
       file: path.join(home, ".claude", "skills", "magi", "SKILL.md"),
     },
+    {
+      id: "kilo-global",
+      label: "Kilo Code (グローバル)",
+      detail: path.join("~", ".kilocode", "skills", "magi", "SKILL.md"),
+      file: path.join(home, ".kilocode", "skills", "magi", "SKILL.md"),
+    },
   ];
   if (folders.length > 0) {
     targets.push({
-      id: "kilo",
+      id: "kilo-workspace",
       label: "Kilo Code (このワークスペース)",
-      detail: path.join(folders[0]!.uri.fsPath, ".kilocode", "rules", "magi.md"),
-      file: path.join(folders[0]!.uri.fsPath, ".kilocode", "rules", "magi.md"),
+      detail: path.join(folders[0]!.uri.fsPath, ".kilocode", "skills", "magi", "SKILL.md"),
+      file: path.join(folders[0]!.uri.fsPath, ".kilocode", "skills", "magi", "SKILL.md"),
     });
   }
   return targets;
@@ -1463,7 +1469,7 @@ function bundledSkillPath(): string {
   if (fsSync.existsSync(bundled)) {
     return bundled;
   }
-  return path.join(extensionPath, "..", "skill", "SKILL.md");
+  return path.join(extensionPath, "..", "skill", "magi", "SKILL.md");
 }
 
 async function runInstallSkill(): Promise<void> {
@@ -1622,13 +1628,70 @@ async function isHttpUp(host: string, port: number): Promise<boolean> {
   }
 }
 
-/** Kills whatever process is listening on port — detached servers outlive the tracked child. */
-function killByPort(port: number): void {
-  spawn(
-    "powershell",
-    ["-NoProfile", "-Command", `Get-NetTCPConnection -LocalPort ${port} -State Listen | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force }`],
-    { stdio: "ignore", windowsHide: true },
-  );
+/**
+ * Kills the MAGI HTTP server we started, safely. Fail-open risk: "kill
+ * whatever listens on the port" could target an unrelated process. So the
+ * PID is recorded at start time and, at stop time, the process is verified
+ * by command line (must be the magi server.js) before it is stopped.
+ * Anything else → refuse with a message instead of killing blindly.
+ */
+async function killMagiServer(port: number, serverPath: string): Promise<{ killed: boolean; reason?: string }> {
+  // The port is interpolated into a PowerShell command: only accept an
+  // integer in range, otherwise refuse outright.
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    return { killed: false, reason: `invalid port ${port}` };
+  }
+  const recordedPid = globalState?.get<number>("mcp.http.pid");
+  const listCommand =
+    "$ids = (Get-NetTCPConnection -LocalPort " + port +
+    " -State Listen -ErrorAction SilentlyContinue).OwningProcess | Sort-Object -Unique;" +
+    "foreach ($id in $ids) { $cl = (Get-CimInstance Win32_Process -Filter (\"ProcessId = \" + $id)).CommandLine;" +
+    "Write-Output (\"$id|$cl\") }";
+  const listed = await new Promise<string>((resolve) => {
+    const child = spawn("powershell", ["-NoProfile", "-Command", listCommand], {
+      windowsHide: true,
+    });
+    let out = "";
+    child.stdout?.on("data", (chunk: Buffer) => {
+      out += String(chunk);
+    });
+    child.once("exit", () => resolve(out));
+    child.once("error", () => resolve(""));
+  });
+
+  const lines = listed.split(/\r?\n/).filter((line) => line.includes("|"));
+  if (lines.length === 0) {
+    return { killed: false, reason: "port has no listener" };
+  }
+  // Require ALL of: listening on the port, the recorded PID (when present),
+  // and a command line that runs this exact server.js file. Any single
+  // signal alone is not enough to kill.
+  const normalizedPath = serverPath.toLowerCase();
+  const targets = lines.filter((line) => {
+    const pid = Number(line.slice(0, line.indexOf("|")));
+    const commandLine = line.slice(line.indexOf("|") + 1).toLowerCase();
+    const pidMatches = recordedPid !== undefined && pid === recordedPid;
+    const pathMatches = commandLine.includes(normalizedPath);
+    return pidMatches && pathMatches;
+  });
+  if (targets.length === 0) {
+    return {
+      killed: false,
+      reason:
+        "the listener on this port does not match the recorded server (PID + command line); refusing to kill",
+    };
+  }
+  for (const target of targets) {
+    const pid = Number(target.slice(0, target.indexOf("|")));
+    if (Number.isFinite(pid) && pid > 0) {
+      spawn("powershell", ["-NoProfile", "-Command", `Stop-Process -Id ${pid} -Force`], {
+        stdio: "ignore",
+        windowsHide: true,
+      });
+    }
+  }
+  await globalState?.update("mcp.http.pid", undefined);
+  return { killed: true };
 }
 
 async function runStartServer(): Promise<void> {
@@ -1660,7 +1723,11 @@ async function runStartServer(): Promise<void> {
   });
   child.unref();
   fsSync.closeSync(logFd);
-  outputChannel?.appendLine(`[mcp] started (detached) ${url} — log: ${logFile}`);
+  // Record ownership metadata so the stop command can verify the target
+  // before killing anything (fail-open kill-by-port is not acceptable).
+  await globalState?.update("mcp.http.pid", child.pid);
+  await globalState?.update("mcp.http.startedAt", new Date().toISOString());
+  outputChannel?.appendLine(`[mcp] started (detached) pid=${child.pid} ${url} — log: ${logFile}`);
 
   // Wait until /healthz answers so we can report a real status.
   let up = false;
@@ -1698,7 +1765,13 @@ async function runStopServer(): Promise<void> {
     vscode.window.showInformationMessage("MAGI: MCP HTTPサーバーは起動していません。");
     return;
   }
-  killByPort(port);
+  const result = await killMagiServer(port, mcpServerPath());
+  if (!result.killed) {
+    throw new Error(
+      `ポート ${port} のプロセスを停止しませんでした: ${result.reason ?? "unknown"}。` +
+        `タスクマネージャーで確認して手動で停止してください。`,
+    );
+  }
   let stopped = false;
   for (let i = 0; i < 6 && !stopped; i++) {
     await new Promise((r) => setTimeout(r, 500));

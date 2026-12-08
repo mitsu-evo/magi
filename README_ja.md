@@ -6,6 +6,8 @@
 2. [インストール方法](#2-インストール方法)
 3. [使い方](#3-使い方)
 
+**English README**: [README.md](README.md)
+
 ---
 
 ## 1. 概要
@@ -28,6 +30,28 @@ MAGIは **重視する基準の異なる3つを並列に動かし**、fail-close
 | **構造化出力の強制** | 既定で `response_format: json_object` を要求し、非JSONの応答は1回リトライ、途中で切れたJSONは修復して明示します。flashモデルを**信頼できる構造化出力源**に変えます。 |
 | **fail-closedな統合** | 切り詰め・修復・欠落のある応答は決して「ok」と読まれません。未知の重要度は`high`扱い。第2席の反対は、呼び出し中に死んでも破壊的操作を止めます。 |
 | **1つのコア、3つの surfaces** | 同じTypeScriptコアが **VS Code拡張** と **MCPサーバー**（stdio + ステートレスHTTP）、そしてCIゲートスクリプトを支えています。 |
+
+### VS Code サイドバー（MAGIウィンドウ）
+
+拡張機能はアクティビティバーの MAGI ビューに審議用 UI を内蔵しています:
+
+- **セッションタブ** — 実行ごとにタブが立ち、審議は**並列実行**されます。各タブには
+  自分の進行状況だけをライブ表示（各席の 🔄/✅/⚠️、consult は統合、veto は判定）。
+  他クライアント（OpenCode など、MCP サーバーの `GET /live` 経由）で始めた実行も
+  タブとして表示されます。
+- **下部の入力バー**（Kilo Code と同等の密度）:
+  - テキストボックスの上に **＋ 新規セッション**（`Ctrl+Enter` で送信）
+  - **モード**ピッカー（相談 / 立案 / 審査 / 否決）は 履歴・ログ の隣
+  - 各席（M / B / C）ごとの**モデルピッカー**（各接続先の `GET /models` から取得）と、
+    席ごとの **推論強度**トグル行 — 対応プロバイダには `reasoning_effort` として送信
+  - **設定ページ**（歯車アイコン）に席ごとの URL / モデル / APIキー欄
+- **結果パネル**: 完了した実行は整形された webview で開き（表・リスト・コードブロック）、
+  **Markdown保存** / **コピー** ボタン付き。履歴も同じ方法で開けます。
+- コマンド（相談/立案/審査/否決/履歴/ログ）はタブのツールバーとステータスバーメニューにも。
+
+キーと URL のペアリングは強制されます: キーは設定された接続先にしか送られません
+（settings キー → settings URL、env キー → env URL、SecretStorage キー → 内蔵 URL のみ）。
+このルールは審議実行とモデル一覧取得の両方で共通です。
 
 ### 3つの席
 
@@ -103,13 +127,18 @@ npm run mcp:security # HTTP認証 / Host / Origin / ボディ上限
 
 ```bash
 npm run ext:package
-code --install-extension extension/magi-system-0.2.0.vsix
+code --install-extension extension/magi-system-0.2.1.vsix
 ```
 
 コマンド: 相談 / 立案 / 審査 / 否決チェック / APIキー設定 / `.env.local` 取り込み /
-履歴 / 出力ログ。キーバインドは `Ctrl+Alt+C/P/R`、エディタ右クリックメニューと
-ステータスバーからも呼べます。設定は `settings.json` の `magi.*`、APIキーは
-SecretStorageに保存します。拡張はコアを直接呼ぶため **MCPサーバーは不要**です。
+履歴 / 出力ログ / **SKILL.md インストーラ**（MCP対応エージェント向け）に加え、
+[1. 概要](#1-概要)で説明したサイドバー審議ウィンドウ。キーバインドは
+`Ctrl+Alt+C/P/R`、エディタ右クリックメニューとステータスバーからも呼べます。
+設定は `settings.json` の `magi.*`。**APIキーの推奨保存先は SecretStorage**
+（`MAGI: APIキーを設定`）です。拡張は `machine` スコープの
+`magi.<unit>.apiKey`（settings.json に**平文**で保存、Settings Sync 非対象、
+ワークスペース/共有設定には絶対に入れない）も受け付けます。
+拡張はコアを直接呼ぶため **MCPサーバーは不要**です。
 
 ### 2.6 OpenCode
 
@@ -189,14 +218,18 @@ Header: Authorization: Bearer <MAGI_MCP_TOKEN>
 
 | ツール | 引数 | 戻り値 |
 |---|---|---|
-| `magi_consult` | `topic`, `context?` | `{mode, synthesis, units}` |
-| `magi_plan` | `topic`, `context?` | `{mode, plans[]}` |
-| `magi_review` | `subject`, `focus?` | `{mode, overall, totalFindings, units}` |
-| `magi_veto` | `action`, `context?` | `{mode, verdict, votes}` |
-| `magi_config` | `action`（`show`/`set`/`reload`）, `key?`, `value?` | 設定の表示・変更・再読み込み |
+| `magi_consult` | `topic`, `context?`, `sessionId?`, `participants?` | `{mode, synthesis, units}` |
+| `magi_plan` | `topic`, `context?`, `sessionId?`, `participants?` | `{mode, plans[]}` |
+| `magi_review` | `subject`, `focus?`, `sessionId?`, `participants?` | `{mode, overall, totalFindings, units}` |
+| `magi_veto` | `action`, `context?`, `sessionId?`, `participants?` | `{mode, verdict, votes}` |
+| `magi_live` | `sessionId?` | 全セッションの進行状況（または指定1件） |
+| `magi_config` | `action`（`show`/`set`/`reload`/`snippet`）, `key?`, `value?` | 設定の表示・変更・再読み込み・スニペット生成 |
 
 入力上限: `subject` 6万、`topic` 8千、`context` 2万文字。4万5千文字を超える
 審査対象は自動圧縮されます（危険コメントは保持、省略箇所は明示）。
+`sessionId` はライブ表示のセッションを識別し、並列実行を区別します。
+`participants` で参加席を絞り込めます（veto は必ず BALTHASAR を保持 —
+拒否権席を外すことはできません）。
 
 ### 3.2 チャットUIから設定する
 
@@ -221,9 +254,10 @@ OpenCodeの設定ファイル変更はライブ反映です。新しいサーバ
 | コマンド | 動作 |
 |---|---|
 | `MAGI: MCPトランスポートを切替` | `magi.mcp.transport` を切替（stdio ↔ http）。httpならサーバー起動を提案、stdioへ戻すなら停止を提案 |
-| `MAGI: MCP HTTPサーバーを起動 / 停止` | `node dist/mcp/server.js --transport http` を子プロセスとして管理。稼働中はステータスバーが `📡 MAGI http` に変わる |
+| `MAGI: MCP HTTPサーバーを起動 / 停止` | `node dist/mcp/server.js --transport http` を **VS Code を閉じても生存する detached プロセス**として起動。稼働状態は `/healthz` で判定、stderr は拡張ストレージのログへ、**PID も記録**します。停止時は対象を照合してから kill します — コマンドラインが MAGI の `server.js` であるプロセス（または記録済み PID）だけを停止し、**同じポートにいた無関係なプロセスは拒否して停止しません**。サーバーは `magi.mcp.host` を明示変更しない限りループバックにバインドし（非ループバックには `MAGI_MCP_TOKEN` が必要）、実際のバインド先は起動時にログへ出力します。 |
 | `MAGI: MCP設定スニペットをコピー` | 貼り付け先を選択（OpenCode / Claude Desktop / Claude Code / Codex / HTTP URL）— 現在のトランスポートに応じた設定をクリップボードへコピー。設置先のJSONにそのまま貼り付け可能 |
 | `MAGI: MCP導入ガイドを開く` | 全ハーネス分の設定スニペットを一覧表示する設定風パネル。トランスポート切替ボタンと、ブロックごとのコピー button付き |
+| `MAGI: 審議パネルを開く` | サイドバーの審議ウィンドウへフォーカス |
 
 関連設定: `magi.mcp.transport`、`magi.mcp.host`、`magi.mcp.port`、
 `magi.mcp.serverPath`（既定は `<repo>/dist/mcp/server.js`）。
@@ -262,14 +296,14 @@ OpenCodeの設定ファイル変更はライブ反映です。新しいサーバ
 
 | 対策 | 挙動 |
 |---|---|
-| fail-closed な veto | 第2席が応答不能・解析不能なら `REJECT` |
+| fail-closed な veto | 第2席が応答不能・解析不能なら `REJECT`。拒否権席（BALTHASAR）は `participants` で絞ってもコアが強制保持 |
 | fail-closed な JSON 解釈 | 修復を経た応答は `ok` にならない。未知の重要度は `high` 扱い |
 | HTTPS + ホスト許可リスト | 未知のホストは拒否。リダイレクトも追従しない |
 | Host / Origin 検査 | DNS リバインディングとブラウザ由来のリクエストを拒否 |
 | 入力サイズ上限 | 本文 2 MB、subject 6万 / topic 8千 / context 2万文字 |
 | 同時実行数の制限 | 4件まで。超えたら 503 |
 | エラー応答 | クライアントには汎用コードのみ返し、詳細はマスクしてログへ |
-| 機密の扱い | SecretStorage、キー値のマスク、上書き時の確認 |
+| 機密の扱い | SecretStorage、キー値のマスク、上書き時の確認。キーは設定された接続先にしか送られない（審議実行・モデル一覧取得の両方で強制） |
 | ヘッダ最小化 | OpenCode 用のセッションヘッダは `opencode.ai` 宛にだけ送る |
 
 脅威モデルの全体は [SECURITY.md](SECURITY.md) を参照してください。
@@ -278,7 +312,7 @@ OpenCodeの設定ファイル変更はライブ反映です。新しいサーバ
 
 ```bash
 npm run build           # コア + dist/mcp のビルド
-npm test                # オフラインテスト 158件
+npm test                # オフラインテスト 200件（コア）+ 60件（拡張）
 npm run mcp:smoke       # プロトコル疎通（LLM呼び出しなし）
 npm run mcp:security    # HTTP認証 / Host / Origin / ボディ上限の検査
 npm run compress:bench  # 圧縮のメモリプロファイル（node --expose-gc）
