@@ -1,33 +1,36 @@
 # MAGI
 
-**Three LLM advisors, one verdict.**
+**Flash-class models, near-frontier review accuracy — three API-driven LLM advisors, one verdict.**
 
-[日本語版 README はこちら](README_ja.md)
+1. [Overview](#1-overview)
+2. [Installation](#2-installation)
+3. [Usage](#3-usage)
 
-Three models with distinct priorities deliberate in parallel and return a
-single structured answer: a consultation, alternative plans, a
-multi-perspective audit, or a pre-flight vote on a destructive action.
+---
 
-Available as a **VS Code extension** and as an **MCP server** (stdio + HTTP),
-both sharing one TypeScript core.
+## 1. Overview
 
-> **Clean-room implementation.** This project was written from scratch. It does
-> not contain code, prompts or files from any other MAGI implementation; only
-> the general concept (three advisors, one holding a stop) is shared.
+MAGI is a **coding-accuracy booster for small "flash-class" models**.
 
-## Why three
+Flash models (DeepSeek Flash, Gemini Flash, GLM Flash, local Qwen…) are fast
+and nearly free, which makes them ideal for agent loops — but each one alone
+misses different defects and agrees too easily with your own framing. MAGI puts
+**three of them in parallel, with different priorities**, and merges their
+output with fail-closed rules. The result: review/plan/veto quality that
+approaches a much larger model, at roughly **a third of the cost** of calling
+that model once.
 
-| Pattern | What it buys you |
+**Key characteristics**
+
+| Characteristic | What it means in practice |
 |---|---|
-| `review` | Independent reviewers fail on *different* blind spots. Three seats catch what one model consistently misses. |
-| `veto` | Asymmetric risk: rejecting a safe action is cheap, approving a destructive one is not. One seat holds an unconditional stop. |
-| `plan` | Diversity, not accuracy. A/B/C differ because the seats weigh trade-offs differently. |
-| `consult` | You see *where the seats disagree*, not just one confident answer. |
+| **Pure API usage** | Every seat talks to any OpenAI-compatible endpoint over plain HTTPS — hosted providers, OpenCode inference, or a local Ollama. No model runtime is bundled; you bring the keys. |
+| **Built for coding tasks** | Four modes map onto real workflow gates: `review` before commits, `plan` before implementation, `consult` for design, `veto` before destructive actions. |
+| **Structured output enforced** | `response_format: json_object` is requested by default, non-JSON replies are retried once, and truncated JSON is repaired and flagged. Flash models become reliable structured-output sources. |
+| **Fail-closed aggregation** | A truncated, repaired or missing reply can never read as "ok". Unknown severities are treated as `high`. The second seat's rejection vetoes destructive actions even if it dies mid-call. |
+| **One core, three surfaces** | The same TypeScript core powers a **VS Code extension** and an **MCP server** (stdio + stateless HTTP), plus a CI gate script. |
 
-It is **not** a replacement for a stronger single model on deep reasoning or
-long-context work — see [When to use it](#when-to-use-it).
-
-## The three seats
+### The three seats
 
 | Seat | Concern | Default model |
 |---|---|---|
@@ -35,147 +38,113 @@ long-context work — see [When to use it](#when-to-use-it).
 | **BALTHASAR-M** | Is it safe? Harm, reversibility, **unconditional stop** | `hy4-flash` |
 | **CASPER-K** | Is it workable? Effort, ergonomics, aesthetics | `z-ai/glm-5.3-flash` |
 
-Any OpenAI-compatible endpoint and model can be substituted per seat.
-
-## The four modes
+### The four modes
 
 | Mode | What it does | Use it for |
 |---|---|---|
-| **consult** | Merges three analyses, keeps the disagreements | Design decisions, sanity checks |
+| **consult** | Merges three analyses and keeps the disagreements | Design decisions, sanity checks |
 | **plan** | Three distinct approaches as A/B/C | Choosing an implementation path |
 | **review** | Three-perspective audit with severities | Code, diffs, design docs |
 | **veto** | Three votes; the second seat's rejection is final | Immediately before a destructive action |
 
-## Requirements
+### Honest limits
+
+It is **not** a replacement for a frontier model on deep reasoning or
+long-context work. `consult` costs four model requests (three seats plus
+synthesis), `plan` and `review` three. See [3.3 When to use it](#33-when-to-use-it).
+
+> **Clean-room implementation.** Written from scratch; contains no code,
+> prompts or files from any other MAGI implementation.
+
+---
+
+## 2. Installation
+
+### 2.1 Requirements
 
 - Node.js **20+**
-- An API key for each provider you configure
+- One API key per configured provider (any OpenAI-compatible endpoint)
 - Optional: VS Code **1.90+** for the extension
 
-## Quick start
+### 2.2 Build from source
 
 ```bash
 git clone <this repo>
 cd magi
 npm install
 npm install --prefix extension
-cp .env.local.example .env.local    # then edit in your API keys
 npm run build
 ```
 
-`.env.local` is git-ignored and must never be committed.
-
-### Verify without spending money
+### 2.3 Configure providers
 
 ```bash
-npm test            # 158 offline tests
-npm run mcp:smoke   # MCP protocol over stdio + HTTP
+cp .env.local.example .env.local   # then edit in your API keys
 ```
 
-## Layout
+`.env.local` is git-ignored and never committed. Precedence: real environment
+variables win over the file; in VS Code, SecretStorage wins over both. Any
+OpenAI-compatible endpoint works, including a local one:
 
-| Path | Purpose |
-|---|---|
-| `src/core/` | Transport-independent engine. No `vscode`, no HTTP. |
-| `src/providers/` | OpenAI-compatible fetch client. |
-| `src/mcp/` | Tool registry (`tools.ts`) and transports (`server.ts`). |
-| `extension/` | VS Code extension shell (calls the core directly). |
-| `scripts/` | Protocol smoke, security checks, benchmarks, CI gate. |
-| `test/` | Offline unit and regression tests. |
-
-## The MCP server (stdio / HTTP)
-
-```bash
-# stdio — spawned by the client
-node dist/mcp/server.js --transport stdio
-
-# HTTP — long-running, multiple clients
-node dist/mcp/server.js --transport http --port 8765
+```dotenv
+MELCHIOR_BASE_URL=http://127.0.0.1:11434/v1
+MELCHIOR_API_KEY=ollama
+MELCHIOR_MODEL=qwen3:14b
 ```
 
-- Default transport is `stdio`; default host is `127.0.0.1`
-- Binding to a **non-loopback** host is refused unless `MAGI_MCP_TOKEN` is set
-- HTTP is stateless: a fresh server and transport per request
-- `GET /healthz` for liveness; diagnostics go to stderr only
-
-### Tool reference
-
-| Tool | Arguments | Returns |
-|---|---|---|
-| `magi_consult` | `topic`, `context?` | `{mode, synthesis, units}` |
-| `magi_plan` | `topic`, `context?` | `{mode, plans[]}` |
-| `magi_review` | `subject`, `focus?` | `{mode, overall, totalFindings, units}` |
-| `magi_veto` | `action`, `context?` | `{mode, verdict, votes}` |
-| `magi_config` | `action` (`show`/`set`/`reload`), `key?`, `value?` | 設定の表示・変更・再読み込み |
-
-The same structures feed the extension's Markdown output.
-
-### Configuring from the chat UI
-
-`magi_config` exposes the settings through the MCP server, so you can manage
-them from any harness by asking in chat:
-
-- "MAGIの設定を見せて" → `magi_config {action:"show"}`
-- "MELCHIORのモデルをXに変えて" → `magi_config {action:"set", key:"MELCHIOR_MODEL", value:"X"}`
-
-Rules: only non-secret keys (`<UNIT>_MODEL`, `<UNIT>_BASE_URL`,
-`<UNIT>_MAX_TOKENS`, `<UNIT>_JSON_MODE`, `MAGI_ENV_FILE`) can be set, changes
-are written to `.env.local` (comments preserved) and the server's config cache
-is reloaded immediately. API keys are **never** accepted through this tool —
-edit `.env.local` directly, or use the VS Code extension's
-`MAGI: .env.local からAPIキーを取り込む` (SecretStorage).
-
-Config file changes are picked up live by OpenCode; use `/reload` if a newly
-added server does not appear.
-
-## Installing into a harness
-
-### VS Code extension
+### 2.4 Verify without spending money
 
 ```bash
-npm install --prefix extension
+npm test             # 158 offline tests
+npm run mcp:smoke    # MCP protocol over stdio + HTTP
+npm run mcp:security # HTTP auth / Host / Origin / body caps
+```
+
+### 2.5 VS Code extension
+
+```bash
 npm run ext:package
 code --install-extension extension/magi-system-0.2.0.vsix
 ```
 
-Commands: consultation, plan, review, veto, key setup, `.env.local` import,
-history, output log. Keybindings `Ctrl+Alt+C/P/R`, plus an editor context menu
-and a status bar entry. Results open as Markdown tabs and are kept in history.
+Commands: consult, plan, review, veto, key setup, `.env.local` import, history,
+output log. Keybindings `Ctrl+Alt+C/P/R`, plus an editor context menu and a
+status bar entry. Settings live under `magi.*` in `settings.json`; API keys go
+to SecretStorage. The extension calls the core directly — the MCP server is
+**not** needed for it.
 
-Settings live under `magi.*` (`envFile`, `timeoutMs`, `openPreview`,
-`saveResultsToWorkspace`, `historyEnabled`, `historyLimit`,
-`reviewMinSeverity`, and per-seat `baseUrl` / `model` / `maxTokens`).
-API keys are stored in SecretStorage, never in `settings.json`.
+### 2.6 OpenCode
 
-The extension calls the core directly — it does **not** need the MCP server.
-
-### OpenCode
-
-`%USERPROFILE%\.config\opencode\opencode.jsonc`:
+`~/.config/opencode/opencode.jsonc` — note the V2 shape (`type: "local"`,
+`command` as an **array**). A V1-shaped `command` string makes OpenCode silently
+drop the whole `mcp` section:
 
 ```jsonc
 {
   "mcp": {
     "servers": {
       "magi": {
-        "command": "node",
-        "args": ["<repo>/dist/mcp/server.js", "--transport", "stdio"],
-        "enabled": true
+        "type": "local",
+        "command": ["node", "<repo>/dist/mcp/server.js", "--transport", "stdio"]
       }
     }
   }
 }
 ```
 
-Or point it at the bundled launcher: `"command": "<repo>/magi.cmd", "args": []`.
+Slash commands (`/magi-plan`, `/magi-review`, `/magi-consult`, `/magi-veto`,
+`/magi-config`, `/magi-doctor`) ship in
+[`integrations/opencode/commands/`](integrations/opencode/commands) — copy the
+`magi` folder into `~/.config/opencode/commands/`. Config changes are picked up
+live; run `/reload` if needed.
 
-For a shared HTTP instance:
+For a shared HTTP instance instead:
 
 ```jsonc
-{ "magi-http": { "url": "http://127.0.0.1:8765/mcp", "enabled": true } }
+{ "magi-http": { "type": "remote", "url": "http://127.0.0.1:8765/mcp" } }
 ```
 
-### Claude Code / Claude Desktop
+### 2.7 Claude Code / Claude Desktop
 
 ```json
 {
@@ -188,7 +157,7 @@ For a shared HTTP instance:
 }
 ```
 
-### Codex CLI
+### 2.8 Codex CLI
 
 `~/.codex/config.toml`:
 
@@ -198,7 +167,7 @@ command = "node"
 args = ["<repo>/dist/mcp/server.js", "--transport", "stdio"]
 ```
 
-### Any HTTP-only client
+### 2.9 HTTP-only clients
 
 ```bash
 export MAGI_MCP_TOKEN="a-long-random-string"   # required for non-loopback binds
@@ -210,10 +179,42 @@ URL:    http://127.0.0.1:8765/mcp
 Header: Authorization: Bearer <MAGI_MCP_TOKEN>
 ```
 
-Requests carrying an `Origin` header (i.e. from a browser) are rejected, as are
-requests whose `Host` is not loopback — a DNS-rebinding defence.
+Browser-originated requests (`Origin` header) and non-loopback `Host` headers
+are rejected — a DNS-rebinding defence. Bodies are capped at 2 MB and
+concurrency at 4 requests.
 
-## When to use it
+---
+
+## 3. Usage
+
+### 3.1 MCP tool reference
+
+| Tool | Arguments | Returns |
+|---|---|---|
+| `magi_consult` | `topic`, `context?` | `{mode, synthesis, units}` |
+| `magi_plan` | `topic`, `context?` | `{mode, plans[]}` |
+| `magi_review` | `subject`, `focus?` | `{mode, overall, totalFindings, units}` |
+| `magi_veto` | `action`, `context?` | `{mode, verdict, votes}` |
+| `magi_config` | `action` (`show`/`set`/`reload`), `key?`, `value?` | Settings display / change / reload |
+
+Input limits: `subject` 60 K, `topic` 8 K, `context` 20 K characters; review
+subjects above 45 K are auto-compressed (risk comments kept, omissions
+declared).
+
+### 3.2 Configure from the chat UI
+
+`magi_config` makes settings part of the conversation, in any harness:
+
+- "MAGIの設定を見せて" → `magi_config {action:"show"}`
+- "MELCHIORのモデルをXに変えて" → `magi_config {action:"set", key:"MELCHIOR_MODEL", value:"X"}`
+
+Rules: only non-secret keys are settable (`<UNIT>_MODEL`, `<UNIT>_BASE_URL`,
+`<UNIT>_MAX_TOKENS`, `<UNIT>_JSON_MODE`, `MAGI_ENV_FILE`), changes are written
+to `.env.local` (comments preserved) and applied immediately. API keys are
+**never** accepted through model context — edit `.env.local` or use the VS
+Code extension's SecretStorage import.
+
+### 3.3 When to use it
 
 | Task | Worth the cost? |
 |---|---|
@@ -222,34 +223,38 @@ requests whose `Host` is not loopback — a DNS-rebinding defence.
 | Design decisions with real trade-offs | Yes |
 | Brainstorming alternatives | Yes |
 | Writing the code itself | No — one model in a tight loop is faster |
-| Debugging with evidence in hand | No — use logs and tests first |
+| Debugging with evidence in hand | No — logs and tests first |
 | Simple questions, typos, mechanical renames | No |
 
-`consult` costs four model requests (three seats plus synthesis); `plan` and
-`review` cost three. Treat it as a **gate for expensive mistakes**, not a
-default tool.
+Treat it as a **gate for expensive mistakes**, not a default tool.
 
-## Security
+### 3.4 CI gate
 
-The tool sends your source code to third-party models, so the controls matter.
-Implemented:
+`npm run ci:review` reviews the diff before it lands, with cost gates first:
+a secret-looking diff fails closed before any provider is contacted, diffs
+under 40 changed lines are skipped, and only a `critical` verdict fails the
+job. Example workflow: [.github/workflows/ci.yml](.github/workflows/ci.yml).
+
+### 3.5 Security
+
+Source code leaves the machine, so the boundaries are implemented, not
+aspirational:
 
 | Control | Behaviour |
 |---|---|
-| Fail-closed veto | An unavailable or unparseable second seat yields `REJECT` |
-| Fail-closed JSON | Repaired or extracted output can never read as `ok`; unknown severities are treated as `high` |
-| Empty content | Never treated as success |
+| Fail-closed veto | Second seat unavailable/unparseable → `REJECT` |
+| Fail-closed JSON | Repaired output never reads as `ok`; unknown severities are `high` |
 | HTTPS + allow-list | Unknown hosts refused; redirects rejected |
 | Host / Origin check | DNS rebinding and browser-originated requests rejected |
-| Input limits | 2 MB body, subject 60 K, topic 8 K, context 20 K characters |
-| Concurrency | 4 in-flight requests, then 503 |
-| Error handling | Generic client errors; masked detail in the log |
+| Input limits | 2 MB body; subject 60 K / topic 8 K / context 20 K |
+| Concurrency | 4 in-flight, then 503 |
+| Error handling | Generic client errors; masked details in the log |
 | Secrets | SecretStorage, key-value masking, overwrite confirmation |
-| Headers | OpenCode session headers sent only to `opencode.ai` |
+| Headers | OpenCode session headers only to `opencode.ai` |
 
-See [SECURITY.md](SECURITY.md) for the full threat model.
+Full threat model: [SECURITY.md](SECURITY.md).
 
-## Development
+### 3.6 Development
 
 ```bash
 npm run build           # core + dist/mcp
@@ -261,10 +266,9 @@ npm run ci:review       # gated diff review for CI
 npm run mcp:live        # real API call (costs money)
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the invariants the code must keep,
-and [CHANGELOG.md](CHANGELOG.md) for the change history.
-
-[日本語版 README](README_ja.md) also available.
+Invariants the code must keep: [CONTRIBUTING.md](CONTRIBUTING.md).
+Change history: [CHANGELOG.md](CHANGELOG.md).
+[日本語版 README](README_ja.md).
 
 ## License
 
