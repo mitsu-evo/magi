@@ -278,6 +278,7 @@ describe("activate", () => {
         "magi.plan",
         "magi.review",
         "magi.setApiKey",
+        "magi.settings",
         "magi.showOutput",
         "magi.veto",
       ].sort(),

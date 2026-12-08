@@ -80,6 +80,11 @@ export function activate(context: vscode.ExtensionContext): void {
   register("magi.openLive", async () => {
     await vscode.commands.executeCommand("magi.live.focus");
   });
+  // Opens the sidebar settings page (the gear view inside the MAGI window).
+  register("magi.settings", async () => {
+    openSettingsRequested = true;
+    await vscode.commands.executeCommand("magi.live.focus");
+  });
 
   // Sidebar live view: parallel session tabs, per-session progress, bottom
   // input bar and a settings page. Runs started from other clients (via the
@@ -150,6 +155,7 @@ export function activate(context: vscode.ExtensionContext): void {
           { label: "$(history) 履歴を開く", command: "magi.openHistory" },
           { label: "$(pulse) 審議パネルを開く", command: "magi.openLive" },
           { label: "$(gear) APIキーを設定", command: "magi.setApiKey" },
+          { label: "$(settings-gear) 設定（モデル・URL・APIキー）", command: "magi.settings" },
           { separator: true, label: "MCPサーバー" },
           { label: "$(arrow-left-right) トランスポートを切替 (stdio ↔ http)", command: "magi.mcp.toggleTransport" },
           { label: "$(play) MCP HTTPサーバーを起動", command: "magi.mcp.startServer" },
@@ -474,6 +480,8 @@ interface UiSessionRecord {
 
 let sessions: UiSessionRecord[] = [];
 let activeSessionId: string | null = null;
+/** Set by magi.settings so the next view render shows the settings page. */
+let openSettingsRequested = false;
 let liveDefaults = {
   mode: "consult" as string,
   participants: ["MELCHIOR", "BALTHASAR", "CASPER"],
@@ -511,6 +519,10 @@ function newSessionRecord(mode: LiveMode, topic: string): string {
 
 /** Builds the state object the webview renders from. */
 function liveUiState(): LiveViewState {
+  if (openSettingsRequested) {
+    openSettingsRequested = false;
+    activeSessionId = "__settings__";
+  }
   const local = new Map(live.snapshots().map((run) => [run.sessionId, run] as const));
   const ui: UiSession[] = sessions.map((record) => {
     const run = local.get(record.sessionId) ?? remoteSessions.get(record.sessionId);

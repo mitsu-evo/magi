@@ -96,6 +96,11 @@
         "category": "MAGI"
       },
       {
+        "command": "magi.settings",
+        "title": "MAGI: 設定（モデル・URL・APIキー）を開く",
+        "category": "MAGI"
+      },
+      {
         "command": "magi.mcp.toggleTransport",
         "title": "MAGI: MCPトランスポートを切替 (stdio ↔ http)",
         "category": "MAGI"
