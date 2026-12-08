@@ -22,6 +22,32 @@
     "onStartupFinished"
   ],
   "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "magi-live",
+          "title": "MAGI",
+          "icon": "media/magi.svg"
+        }
+      ]
+    },
+    "views": {
+      "magi-live": [
+        {
+          "type": "webview",
+          "id": "magi.live",
+          "name": "MAGI"
+        }
+      ]
+    },
+    "menus": {
+      "view/title": [
+        {
+          "command": "magi.openLive",
+          "group": "navigation"
+        }
+      ]
+    },
     "commands": [
       {
         "command": "magi.consult",
@@ -61,6 +87,11 @@
       {
         "command": "magi.showOutput",
         "title": "MAGI: 出力ログを表示",
+        "category": "MAGI"
+      },
+      {
+        "command": "magi.openLive",
+        "title": "MAGI: 審議パネルを開く",
         "category": "MAGI"
       },
       {
@@ -140,11 +171,6 @@
           "minimum": 10000,
           "maximum": 600000,
           "description": "1ユニットあたりのAPI呼び出しタイムアウト(ミリ秒)"
-        },
-        "magi.openPreview": {
-          "type": "boolean",
-          "default": false,
-          "description": "結果を開いた後に自動でMarkdownプレビューも表示する"
         },
         "magi.saveResultsToWorkspace": {
           "type": "boolean",

@@ -17,6 +17,7 @@ import { parseArgs } from "node:util";
 import { timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, Server } from "node:http";
 import { createMagiServer } from "./tools.js";
+import { live } from "../core/live.js";
 import { defaultEnvFile, loadUnitConfigs } from "../core/config.js";
 import type { UnitId, UnitConfig } from "../core/types.js";
 
@@ -190,6 +191,12 @@ async function runHttp(host: string, port: number, timeoutMs: number): Promise<v
       if (token && !checkBearer(req.headers.authorization, token)) {
         res.writeHead(401, { "Content-Type": "application/json", "WWW-Authenticate": "Bearer" });
         res.end(JSON.stringify({ error: "unauthorized" }));
+        return;
+      }
+      // Live deliberation status for status UIs (extension sidebar, scripts).
+      if (req.url === "/live" && req.method === "GET") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(live.snapshot() ?? { idle: true }));
         return;
       }
       const body = await readBodyCapped(req, MAX_BODY_BYTES);

@@ -13,7 +13,10 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { UnitConfig, UnitId } from "../core/types.js";
+import { UNITS } from "../core/types.js";
 import { magiConsult, magiPlan, magiReview, magiVeto } from "../core/engine.js";
+import type { MagiCallOptions } from "../core/engine.js";
+import { live } from "../core/live.js";
 import { compressSubject } from "../core/compress.js";
 import { defaultEnvFile, updateEnvFileKeys } from "../core/config.js";
 import { SNIPPET_TARGETS, httpUrl, mcpSnippet } from "../core/snippets.js";
@@ -91,7 +94,30 @@ function errorResult(error: unknown) {
  */
 export function createMagiServer(options: ToolServerOptions): McpServer {
   const server = new McpServer({ name: SERVER_NAME, version: SERVER_VERSION });
-  const callOptions = { timeoutMs: options.timeoutMs };
+
+  /** Call options that mirror every unit transition into the live store. */
+  const liveOptions = (mode: "consult" | "plan" | "review" | "veto", subject: string) => {
+    return async <T>(configs: Record<UnitId, UnitConfig>, run: (opts: MagiCallOptions) => Promise<T>): Promise<T> => {
+      live.begin(
+        mode,
+        subject,
+        Object.fromEntries(UNITS.map((unit) => [unit, configs[unit].model])) as Record<UnitId, string>,
+      );
+      const opts: MagiCallOptions = {
+        timeoutMs: options.timeoutMs,
+        onUnit: (unit, state) => live.updateUnit(unit, state),
+        onSynthesis: (state) => live.setSynthesis(state),
+      };
+      try {
+        const result = await run(opts);
+        live.finish();
+        return result;
+      } catch (error) {
+        live.finish();
+        throw error;
+      }
+    };
+  };
 
   server.registerTool(
     "magi_consult",
@@ -115,7 +141,8 @@ export function createMagiServer(options: ToolServerOptions): McpServer {
     async ({ topic, context }) => {
       try {
         const configs = await options.loadConfigs();
-        return textResult(await magiConsult(configs, topic, context ?? "", callOptions));
+        const withLive = liveOptions("consult", topic);
+        return textResult(await withLive(configs, (opts) => magiConsult(configs, topic, context ?? "", opts)));
       } catch (error) {
         return errorResult(error);
       }
@@ -143,7 +170,8 @@ export function createMagiServer(options: ToolServerOptions): McpServer {
     async ({ topic, context }) => {
       try {
         const configs = await options.loadConfigs();
-        return textResult(await magiPlan(configs, topic, context ?? "", callOptions));
+        const withLive = liveOptions("plan", topic);
+        return textResult(await withLive(configs, (opts) => magiPlan(configs, topic, context ?? "", opts)));
       } catch (error) {
         return errorResult(error);
       }
@@ -170,7 +198,8 @@ export function createMagiServer(options: ToolServerOptions): McpServer {
         // Oversized subjects starve the reasoning budget (measured), so they
         // are compressed automatically instead of failing.
         const compressed = compressSubject(subject);
-        return textResult(await magiReview(configs, compressed, focus ?? "", callOptions));
+        const withLive = liveOptions("review", "(review)");
+        return textResult(await withLive(configs, (opts) => magiReview(configs, compressed, focus ?? "", opts)));
       } catch (error) {
         return errorResult(error);
       }
@@ -195,10 +224,28 @@ export function createMagiServer(options: ToolServerOptions): McpServer {
     async ({ action, context }) => {
       try {
         const configs = await options.loadConfigs();
-        return textResult(await magiVeto(configs, action, context ?? "", callOptions));
+        const withLive = liveOptions("veto", action);
+        const result = await withLive(configs, (opts) => magiVeto(configs, action, context ?? "", opts));
+        live.setVerdict(result.verdict);
+        return textResult(result);
       } catch (error) {
         return errorResult(error);
       }
+    },
+  );
+
+  server.registerTool(
+    "magi_live",
+    {
+      title: "MAGI live status (current deliberation progress)",
+      description:
+        "審議の進行状況を返す。実行中/直近の1回のみ。unitsは各ユニットの状態" +
+        "(running|done|error)、consultはsynthesis(統合)、vetoはverdict(判定)を含む。" +
+        "実行中にポーリングして進捗表示に使える。",
+      inputSchema: {},
+    },
+    async () => {
+      return textResult(live.snapshot() ?? { idle: true });
     },
   );
 

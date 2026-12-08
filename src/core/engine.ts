@@ -30,6 +30,37 @@ export interface MagiCallOptions {
   timeoutMs?: number;
   /** Additional trusted hosts for baseUrl (beyond the built-in allow-list). */
   allowedHosts?: string[];
+  /**
+   * Progress hook for live UIs: fires when a unit call starts and when it
+   * settles (fulfilled → "done", rejected → "error"). The callback runs on
+   * the caller's event loop; failures inside the callback are the caller's
+   * responsibility and must not break the deliberation.
+   */
+  onUnit?: (unit: UnitId, state: "running" | "done" | "error") => void;
+  /** consult only: the synthesis (integration) step progress. */
+  onSynthesis?: (state: "running" | "done" | "error") => void;
+}
+
+/** Wraps a unit call with start/settle notifications (see MagiCallOptions.onUnit). */
+function trackUnit<T>(
+  options: MagiCallOptions | undefined,
+  unit: UnitId,
+  call: () => Promise<T>,
+): Promise<T> {
+  if (!options?.onUnit) {
+    return call();
+  }
+  options.onUnit(unit, "running");
+  return call().then(
+    (value) => {
+      options.onUnit?.(unit, "done");
+      return value;
+    },
+    (err) => {
+      options.onUnit?.(unit, "error");
+      throw err;
+    },
+  );
 }
 
 function timeoutFor(options: MagiCallOptions | undefined): number {
@@ -140,13 +171,15 @@ export async function magiConsult(
 
   const settled = await Promise.allSettled(
     UNITS.map((unit) =>
-      callUnitJson(
-        unit,
-        configs[unit],
-        CONSULT_SYSTEM_EXTRA,
-        userMessage,
-        timeoutFor(options),
-        options.allowedHosts ?? DEFAULT_ALLOWED_HOSTS,
+      trackUnit(options, unit, () =>
+        callUnitJson(
+          unit,
+          configs[unit],
+          CONSULT_SYSTEM_EXTRA,
+          userMessage,
+          timeoutFor(options),
+          options.allowedHosts ?? DEFAULT_ALLOWED_HOSTS,
+        ),
       ),
     ),
   );
@@ -166,6 +199,7 @@ export async function magiConsult(
 
   let synthesis: MagiDict;
   try {
+    options.onSynthesis?.("running");
     const summaryRaw = await callUnit(
       "CASPER",
       configs.CASPER,
@@ -175,7 +209,9 @@ export async function magiConsult(
       options.allowedHosts ?? DEFAULT_ALLOWED_HOSTS,
     );
     synthesis = extractFirstJsonObject(summaryRaw) ?? { summary: summaryRaw.trim() };
+    options.onSynthesis?.("done");
   } catch (err) {
+    options.onSynthesis?.("error");
     synthesis = {
       summary: `(統合に失敗: ${errorMessage(err)})`,
       agreed: [],
@@ -201,13 +237,15 @@ export async function magiPlan(
 
   const settled = await Promise.allSettled(
     UNITS.map((unit) =>
-      callUnitJson(
-        unit,
-        configs[unit],
-        PLAN_SYSTEM_EXTRA,
-        userMessage,
-        timeoutFor(options),
-        options.allowedHosts ?? DEFAULT_ALLOWED_HOSTS,
+      trackUnit(options, unit, () =>
+        callUnitJson(
+          unit,
+          configs[unit],
+          PLAN_SYSTEM_EXTRA,
+          userMessage,
+          timeoutFor(options),
+          options.allowedHosts ?? DEFAULT_ALLOWED_HOSTS,
+        ),
       ),
     ),
   );
@@ -244,13 +282,15 @@ export async function magiReview(
 
   const settled = await Promise.allSettled(
     UNITS.map((unit) =>
-      callUnitJson(
-        unit,
-        configs[unit],
-        REVIEW_SYSTEM_EXTRA,
-        userMessage,
-        timeoutFor(options),
-        options.allowedHosts ?? DEFAULT_ALLOWED_HOSTS,
+      trackUnit(options, unit, () =>
+        callUnitJson(
+          unit,
+          configs[unit],
+          REVIEW_SYSTEM_EXTRA,
+          userMessage,
+          timeoutFor(options),
+          options.allowedHosts ?? DEFAULT_ALLOWED_HOSTS,
+        ),
       ),
     ),
   );
@@ -315,13 +355,15 @@ export async function magiVeto(
 
   const settled = await Promise.allSettled(
     UNITS.map((unit) =>
-      callUnitJson(
-        unit,
-        configs[unit],
-        VETO_SYSTEM_EXTRA,
-        userMessage,
-        timeoutFor(options),
-        options.allowedHosts ?? DEFAULT_ALLOWED_HOSTS,
+      trackUnit(options, unit, () =>
+        callUnitJson(
+          unit,
+          configs[unit],
+          VETO_SYSTEM_EXTRA,
+          userMessage,
+          timeoutFor(options),
+          options.allowedHosts ?? DEFAULT_ALLOWED_HOSTS,
+        ),
       ),
     ),
   );

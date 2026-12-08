@@ -19,6 +19,11 @@ import { SECRET_KEYS, resolveUnitConfigs } from "./config.js";
 import { renderConsult, renderPlan, renderReview, renderVeto } from "./markdown.js";
 import { applyNonce, buildGuideHtml } from "./guide-webview.js";
 import type { GuideSnippet } from "./guide-webview.js";
+import { buildResultHtml } from "./result-webview.js";
+import { buildLiveHtml } from "./live-webview.js";
+import { live } from "../../src/core/live.js";
+import type { LiveMode, LiveRun } from "../../src/core/live.js";
+import type { MagiCallOptions } from "../../src/core/engine.js";
 
 const UNIT_LABEL: Record<UnitId, string> = {
   MELCHIOR: "MELCHIOR-1 (科学者)",
@@ -66,6 +71,46 @@ export function activate(context: vscode.ExtensionContext): void {
   register("magi.mcp.stopServer", async () => runStopServer());
   register("magi.mcp.copyConfig", () => runCopyConfig());
   register("magi.mcp.guide", () => runGuide());
+  register("magi.openLive", async () => {
+    await vscode.commands.executeCommand("magi.live.focus");
+  });
+
+  // Sidebar live view: deliberation progress, fed by in-process engine
+  // callbacks and by polling the MCP server's GET /live (runs started from
+  // other clients, e.g. OpenCode, show up here too).
+  context.subscriptions.push(
+    vscode.window.registerWebviewViewProvider(
+      "magi.live",
+      {
+        resolveWebviewView: (view) => {
+          liveView = view;
+          view.webview.options = { enableScripts: true };
+          view.webview.html = applyNonce(buildLiveHtml(), generateNonce());
+          view.webview.onDidReceiveMessage(async (message: { command?: string }) => {
+            if (message.command === "requestState") {
+              postLive();
+            }
+          });
+          view.onDidDispose(() => {
+            liveView = undefined;
+            stopLivePoller();
+          });
+          view.onDidChangeVisibility(() => {
+            if (view.visible) {
+              startLivePoller();
+              postLive();
+            } else {
+              stopLivePoller();
+            }
+          });
+          if (view.visible) {
+            startLivePoller();
+          }
+        },
+      },
+      { webviewOptions: { retainContextWhenHidden: true } },
+    ),
+  );
 
   // Status bar entry point (click -> command menu). Not in the palette.
   const statusItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
@@ -85,6 +130,7 @@ export function activate(context: vscode.ExtensionContext): void {
           { label: "$(checklist) 審査 (review)", command: "magi.review" },
           { label: "$(shield) 否決チェック (veto)", command: "magi.veto" },
           { label: "$(history) 履歴を開く", command: "magi.openHistory" },
+          { label: "$(pulse) 審議パネルを開く", command: "magi.openLive" },
           { label: "$(gear) APIキーを設定", command: "magi.setApiKey" },
           { separator: true, label: "MCPサーバー" },
           { label: "$(arrow-left-right) トランスポートを切替 (stdio ↔ http)", command: "magi.mcp.toggleTransport" },
@@ -228,27 +274,117 @@ async function appendHistory(mode: string, title: string, markdown: string): Pro
   await globalState.update("magi.history", [entry, ...loadHistory()].slice(0, limit));
 }
 
-/** Opens the result as an untitled doc (default) or as a file under .magi/ */
+/** Opens the result in the MAGI result webview panel (plus history / optional file save). */
 async function openResult(mode: string, title: string, markdown: string): Promise<void> {
+  const date = new Date().toISOString();
   await appendHistory(mode, title, markdown);
 
-  let doc: vscode.TextDocument;
-  const folders = vscode.workspace.workspaceFolders ?? [];
-  if ((settings().get<boolean>("saveResultsToWorkspace") ?? false) && folders.length > 0) {
-    const dir = path.join(folders[0]!.uri.fsPath, ".magi");
+  // Optional silent file save (no editor tab); the webview is the display.
+  if ((settings().get<boolean>("saveResultsToWorkspace") ?? false) &&
+      (vscode.workspace.workspaceFolders ?? []).length > 0) {
+    const dir = path.join(vscode.workspace.workspaceFolders![0]!.uri.fsPath, ".magi");
     await fs.mkdir(dir, { recursive: true });
-    const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
-    const file = path.join(dir, `${stamp}-${mode}.md`);
-    await fs.writeFile(file, markdown, "utf-8");
-    doc = await vscode.workspace.openTextDocument(file);
-  } else {
-    doc = await vscode.workspace.openTextDocument({ content: markdown, language: "markdown" });
+    const stamp = date.replace(/[:.]/g, "-").slice(0, 19);
+    await fs.writeFile(path.join(dir, `${stamp}-${mode}.md`), markdown, "utf-8");
   }
-  await vscode.window.showTextDocument(doc, { preview: false });
 
-  if (settings().get<boolean>("openPreview") ?? false) {
-    await vscode.commands.executeCommand("markdown.showPreview", doc.uri);
+  await showResultPanel({ mode, title, date, markdown });
+}
+
+// ---------------------------------------------------------------------------
+// Result webview panel: rendered deliberation output with save/copy toolbar
+// ---------------------------------------------------------------------------
+
+interface ResultPanelState {
+  mode: string;
+  title: string;
+  date: string;
+  markdown: string;
+}
+
+let resultPanel: vscode.WebviewPanel | undefined;
+let resultState: ResultPanelState | undefined;
+
+function resultHtml(nonce: string): string {
+  if (!resultState) {
+    return "";
   }
+  return applyNonce(
+    buildResultHtml({
+      mode: resultState.mode,
+      title: resultState.title,
+      date: resultState.date,
+      markdown: resultState.markdown,
+    }),
+    nonce,
+  );
+}
+
+async function showResultPanel(state: ResultPanelState): Promise<void> {
+  resultState = state;
+  if (resultPanel) {
+    resultPanel.webview.html = resultHtml(generateNonce());
+    resultPanel.reveal(vscode.ViewColumn.Beside);
+    return;
+  }
+  const panel = vscode.window.createWebviewPanel(
+    "magi.result",
+    `MAGI: ${state.mode} — ${state.title.slice(0, 40)}`,
+    vscode.ViewColumn.Beside,
+    { enableScripts: true, retainContextWhenHidden: true },
+  );
+  resultPanel = panel;
+  panel.webview.html = resultHtml(generateNonce());
+
+  panel.webview.onDidReceiveMessage(
+    async (message: { command?: string; url?: string }) => {
+      const current = resultState;
+      if (!current) {
+        return;
+      }
+      if (message.command === "copy") {
+        await vscode.env.clipboard.writeText(current.markdown);
+        await vscode.window.showInformationMessage("MAGI: 審議結果をクリップボードにコピーしました。");
+        return;
+      }
+      if (message.command === "save") {
+        const folders = vscode.workspace.workspaceFolders ?? [];
+        const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+        const defaultUri = folders.length > 0
+          ? vscode.Uri.file(path.join(folders[0]!.uri.fsPath, ".magi", `${stamp}-${current.mode}.md`))
+          : vscode.Uri.file(`${stamp}-${current.mode}.md`);
+        const target = await vscode.window.showSaveDialog({
+          defaultUri,
+          filters: { Markdown: ["md"] },
+        });
+        if (target) {
+          await vscode.workspace.fs.writeFile(target, Buffer.from(current.markdown, "utf-8"));
+          await vscode.window.showInformationMessage(`MAGI: 保存しました (${target.fsPath})`);
+        }
+        return;
+      }
+      if (message.command === "close") {
+        resultPanel?.dispose();
+        return;
+      }
+      if (message.command === "openLink" && typeof message.url === "string") {
+        try {
+          const url = vscode.Uri.parse(message.url);
+          if ((url.scheme === "http" || url.scheme === "https") &&
+              url.fsPath === "" && url.authority === new URL(message.url).hostname) {
+            await vscode.env.openExternal(url);
+          }
+        } catch {
+          // Ignore malformed links; the panel never navigates itself.
+        }
+        return;
+      }
+    },
+  );
+
+  panel.onDidDispose(() => {
+    resultPanel = undefined;
+  });
 }
 
 async function runOpenHistory(): Promise<void> {
@@ -268,10 +404,12 @@ async function runOpenHistory(): Promise<void> {
   if (!choice) {
     return;
   }
-  await vscode.window.showTextDocument(
-    await vscode.workspace.openTextDocument({ content: choice.entry.markdown, language: "markdown" }),
-    { preview: false },
-  );
+  await showResultPanel({
+    mode: choice.entry.mode,
+    title: choice.entry.title,
+    date: choice.entry.date,
+    markdown: choice.entry.markdown,
+  });
 }
 
 async function withMagiProgress<T>(title: string, task: () => Promise<T>): Promise<T> {
@@ -295,6 +433,109 @@ function destinationSummary(configs: Record<UnitId, UnitConfig>): string {
 }
 
 // ---------------------------------------------------------------------------
+// live sidebar view: shared state, polling and engine wiring
+// ---------------------------------------------------------------------------
+
+let liveView: vscode.WebviewView | undefined;
+let serverLive: LiveRun | null = null;
+let lastPostedLive = "";
+let livePoller: ReturnType<typeof setInterval> | undefined;
+
+/** Newest of the in-process run and the polled MCP-server run. */
+function currentLive(): LiveRun | null {
+  const local = live.snapshot();
+  const remote = serverLive;
+  if (!local) {
+    return remote;
+  }
+  if (!remote) {
+    return local;
+  }
+  return remote.startedAt >= local.startedAt ? remote : local;
+}
+
+function postLive(): void {
+  const state = currentLive();
+  const serialized = JSON.stringify(state);
+  if (serialized === lastPostedLive) {
+    return;
+  }
+  lastPostedLive = serialized;
+  void liveView?.webview.postMessage({ type: "state", state });
+}
+
+function startLivePoller(): void {
+  if (livePoller) {
+    return;
+  }
+  livePoller = setInterval(async () => {
+    try {
+      const base = mcpUrl().replace(/\/mcp$/, "");
+      const res = await fetch(`${base}/live`, { signal: AbortSignal.timeout(900) });
+      if (!res.ok) {
+        return;
+      }
+      const body = (await res.json()) as LiveRun | { idle: true };
+      if (!("idle" in body)) {
+        serverLive = body;
+        postLive();
+      }
+    } catch {
+      // Server not running or unreachable: local runs still drive the view.
+    }
+  }, 1000);
+}
+
+function stopLivePoller(): void {
+  if (livePoller) {
+    clearInterval(livePoller);
+    livePoller = undefined;
+  }
+}
+
+/** Runs one deliberation while mirroring every unit transition to the live view. */
+async function runWithLive<T>(
+  mode: LiveMode,
+  topic: string,
+  configs: Record<UnitId, UnitConfig>,
+  call: (opts: MagiCallOptions) => Promise<T>,
+  after?: (result: T) => void,
+): Promise<T> {
+  live.begin(
+    mode,
+    topic,
+    Object.fromEntries(Object.entries(configs).map(([unit, config]) => [unit, config.model])) as Record<
+      UnitId,
+      string
+    >,
+  );
+  postLive();
+  void liveView?.show(true);
+  const opts: MagiCallOptions = {
+    timeoutMs: timeoutMs(),
+    onUnit: (unit, state) => {
+      live.updateUnit(unit, state);
+      postLive();
+    },
+    onSynthesis: (state) => {
+      live.setSynthesis(state);
+      postLive();
+    },
+  };
+  try {
+    const result = await call(opts);
+    after?.(result);
+    live.finish();
+    postLive();
+    return result;
+  } catch (error) {
+    live.finish();
+    postLive();
+    throw error;
+  }
+}
+
+// ---------------------------------------------------------------------------
 // deliberation commands
 // ---------------------------------------------------------------------------
 
@@ -308,7 +549,9 @@ async function runConsult(channel: vscode.OutputChannel): Promise<void> {
   const result = await withMagiProgress(
     `MAGI: 3ユニットが審議中... (送信先: ${destinationSummary(configs)})`,
     async () => {
-      const r = await magiConsult(configs, topic, context, { timeoutMs: timeoutMs() });
+      const r = await runWithLive("consult", topic, configs, (opts) =>
+        magiConsult(configs, topic, context, opts),
+      );
       channel.appendLine(`[consult] topic=${topic.length}chars -> synthesis=${String(r.synthesis.summary ?? "").length}chars`);
       return r;
     },
@@ -326,7 +569,7 @@ async function runPlan(channel: vscode.OutputChannel): Promise<void> {
   const result = await withMagiProgress(
     `MAGI: 3ユニットがプランを作成中... (送信先: ${destinationSummary(configs)})`,
     async () => {
-      const r = await magiPlan(configs, topic, context, { timeoutMs: timeoutMs() });
+      const r = await runWithLive("plan", topic, configs, (opts) => magiPlan(configs, topic, context, opts));
       channel.appendLine(`[plan] topic=${topic.length}chars -> ${r.plans.length} plans`);
       return r;
     },
@@ -347,7 +590,9 @@ async function runReview(channel: vscode.OutputChannel): Promise<void> {
   const result = await withMagiProgress(
     `MAGI: 3ユニットが審査中... (送信先: ${destinationSummary(configs)})`,
     async () => {
-      const r = await magiReview(configs, subject, focus, { timeoutMs: timeoutMs() });
+      const r = await runWithLive("review", subject.slice(0, 120), configs, (opts) =>
+        magiReview(configs, subject, focus, opts),
+      );
       channel.appendLine(`[review] subject=${subject.length}chars -> ${r.overall} (${r.totalFindings} findings)`);
       return r;
     },
@@ -374,7 +619,13 @@ async function runVeto(channel: vscode.OutputChannel): Promise<void> {
   const result = await withMagiProgress(
     `MAGI: 3ユニットが採決中... (送信先: ${destinationSummary(configs)})`,
     async () => {
-      const r = await magiVeto(configs, action, context, { timeoutMs: timeoutMs() });
+      const r = await runWithLive(
+        "veto",
+        action.slice(0, 120),
+        configs,
+        (opts) => magiVeto(configs, action, context, opts),
+        (r) => live.setVerdict(r.verdict),
+      );
       channel.appendLine(`[veto] action=${action.length}chars -> ${r.verdict}`);
       return r;
     },

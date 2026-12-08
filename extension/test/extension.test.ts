@@ -19,6 +19,12 @@ interface TestState {
   execCommands: Array<{ id: string; args: unknown[] }>;
   workspaceFolders: Array<{ uri: { fsPath: string } }>;
   globalStateMap: Record<string, unknown>;
+  panels: Array<{ viewId: string; title: string; html: string; messages: unknown[] }>;
+  clipboardText: string | undefined;
+  writtenFiles: Array<{ path: string; content: string }>;
+  saveDialogAnswer: { fsPath: string } | undefined;
+  openedExternals: unknown[];
+  viewProviders: Record<string, unknown>;
 }
 
 const state: TestState = vi.hoisted(() => ({
@@ -40,11 +46,35 @@ const state: TestState = vi.hoisted(() => ({
   execCommands: [] as Array<{ id: string; args: unknown[] }>,
   workspaceFolders: [] as Array<{ uri: { fsPath: string } }>,
   globalStateMap: {} as Record<string, unknown>,
+  panels: [] as Array<{ viewId: string; title: string; html: string; messages: unknown[] }>,
+  clipboardText: undefined,
+  writtenFiles: [] as Array<{ path: string; content: string }>,
+  saveDialogAnswer: undefined,
+  openedExternals: [] as unknown[],
+  viewProviders: {} as Record<string, unknown>,
 }));
 
 vi.mock("vscode", () => {
   const statusBarItems: Array<Record<string, unknown>> = [];
   return {
+  ViewColumn: { Active: -1, Beside: -2, One: 1, Two: 2 },
+  Uri: {
+    file: (fsPath: string) => ({ fsPath, scheme: "file", path: fsPath, authority: "", toString: () => `file:///${fsPath}` }),
+    parse: (value: string) => {
+      const url = new URL(value);
+      return { fsPath: "", path: url.pathname, scheme: url.protocol.replace(":", ""), authority: url.hostname };
+    },
+  },
+  env: {
+    clipboard: {
+      writeText: async (text: string) => {
+        state.clipboardText = text;
+      },
+    },
+    openExternal: async (uri: unknown) => {
+      state.openedExternals.push(uri);
+    },
+  },
   window: {
     get activeTextEditor() {
       return state.activeEditor;
@@ -94,6 +124,47 @@ vi.mock("vscode", () => {
         state.progressTitles.push(options.title);
         return task({ report: () => {} });
       },
+      registerWebviewViewProvider: (viewId: string, provider: { resolveWebviewView: unknown }) => {
+        state.viewProviders[viewId] = provider;
+        return { dispose: () => {} };
+      },
+      createWebviewPanel: (viewId: string, title: string) => {        const panel = {
+          viewId,
+          title,
+          get html() {
+            return panel.webview.html;
+          },
+          set html(value: string) {
+            panel.webview.html = value;
+          },
+          disposed: false,
+          dispose() {
+            panel.disposed = true;
+            panel.disposeHandler?.();
+          },
+          reveal() {},
+          messageHandler: undefined as ((message: unknown) => Promise<void> | void) | undefined,
+          disposeHandler: undefined as (() => void) | undefined,
+          webview: {
+            html: "",
+            postMessage: async (message: unknown) => {
+              state.panels[state.panels.length - 1]!.messages.push(message);
+              return true;
+            },
+            onDidReceiveMessage(cb: (message: unknown) => Promise<void> | void) {
+              panel.messageHandler = cb;
+              return { dispose: () => {} } as never;
+            },
+          },
+          onDidDispose(cb: () => void) {
+            panel.disposeHandler = cb;
+            return { dispose: () => {} } as never;
+          },
+        };
+        state.panels.push(panel);
+        return panel;
+      },
+      showSaveDialog: async () => state.saveDialogAnswer ?? undefined,
     },
     workspace: {
       get workspaceFolders() {
@@ -102,6 +173,11 @@ vi.mock("vscode", () => {
       getConfiguration: () => ({
         get: <T>(section: string) => state.settings[section] as T,
       }),
+      fs: {
+        writeFile: async (uri: { fsPath: string }, content: Buffer) => {
+          state.writtenFiles.push({ path: uri.fsPath, content: content.toString("utf-8") });
+        },
+      },
       openTextDocument: async (options: { content: string; language: string } | string) => {
         if (typeof options === "string") {
           state.openedDocs.push({ content: `file:${options}`, language: "file" });
@@ -150,6 +226,10 @@ function activateExtension() {
 }
 
 beforeEach(() => {
+  // Dispose panels from the previous test so extension-side singletons reset.
+  for (const panel of state.panels) {
+    panel.dispose();
+  }
   state.settings = { envFile: MISSING_ENV_FILE };
   state.secretsMap = {};
   state.secretsAvailable = true;
@@ -167,6 +247,12 @@ beforeEach(() => {
   state.execCommands = [];
   state.workspaceFolders = [];
   state.globalStateMap = {};
+  state.panels = [];
+  state.clipboardText = undefined;
+  state.writtenFiles = [];
+  state.saveDialogAnswer = undefined;
+  state.openedExternals = [];
+  state.viewProviders = {};
 });
 
 afterEach(() => {
@@ -187,6 +273,7 @@ describe("activate", () => {
         "magi.mcp.stopServer",
         "magi.mcp.toggleTransport",
         "magi.openHistory",
+        "magi.openLive",
         "magi.plan",
         "magi.review",
         "magi.setApiKey",
@@ -214,12 +301,14 @@ describe("magi.plan command", () => {
 
     expect(calls).toHaveLength(3);
     expect(state.progressTitles[0]).toMatch(/MAGI: 3ユニットがプランを作成中.*送信先/);
-    expect(state.openedDocs).toHaveLength(1);
-    const doc = state.openedDocs[0]!;
-    expect(doc.language).toBe("markdown");
-    expect(doc.content).toContain("# MAGI Plan（立案）");
-    expect(doc.content).toContain("## プランA — コマンドパレット先行 (MELCHIOR-1 (科学者))");
-    expect(doc.content).toContain("**工数**: `low`");
+    expect(state.panels).toHaveLength(1);
+    expect(state.panels[0]!.viewId).toBe("magi.result");
+    const history = state.globalStateMap["magi.history"] as Array<{ markdown: string }>;
+    expect(history[0]!.markdown).toContain("# MAGI Plan（立案）");
+    expect(history[0]!.markdown).toContain("## プランA — コマンドパレット先行 (MELCHIOR-1 (科学者))");
+    expect(history[0]!.markdown).toContain("**工数**: `low`");
+    expect(state.panels[0]!.html).toContain("data-command=\"save\"");
+    expect(state.panels[0]!.html).toContain("<h1>MAGI Plan（立案）</h1>");
     expect(state.errors).toHaveLength(0);
   });
 
@@ -323,8 +412,10 @@ describe("magi.veto command", () => {
 
     await state.registered["magi.veto"]!();
 
-    expect(state.openedDocs).toHaveLength(1);
-    expect(state.openedDocs[0]!.content).toContain("## 判定: 🚫 **否決**");
+    expect(state.panels).toHaveLength(1);
+    expect((state.globalStateMap["magi.history"] as Array<{ markdown: string }>)[0]!.markdown).toContain(
+      "## 判定: 🚫 **否決**",
+    );
     expect(state.warnings).toHaveLength(1);
     expect(String(state.warnings[0]!.message)).toContain("MAGI否決");
     expect(state.warnings[0]!.options).toMatchObject({ modal: true });
@@ -344,7 +435,9 @@ describe("magi.veto command", () => {
     await state.registered["magi.veto"]!();
 
     expect(state.warnings).toHaveLength(0);
-    expect(state.openedDocs[0]!.content).toContain("## 判定: ✅ **承認**");
+    expect((state.globalStateMap["magi.history"] as Array<{ markdown: string }>)[0]!.markdown).toContain(
+      "## 判定: ✅ **承認**",
+    );
   });
 });
 
@@ -374,8 +467,10 @@ describe("magi.review command", () => {
 
     await state.registered["magi.review"]!();
 
-    expect(state.openedDocs).toHaveLength(1);
-    expect(state.openedDocs[0]!.content).toContain("🚨 **CRITICAL**（指摘 1件）");
+    expect(state.panels).toHaveLength(1);
+    expect((state.globalStateMap["magi.history"] as Array<{ markdown: string }>)[0]!.markdown).toContain(
+      "🚨 **CRITICAL**（指摘 1件）",
+    );
     expect(state.warnings).toHaveLength(1);
     expect(String(state.warnings[0]!.message)).toContain("CRITICAL");
   });
@@ -503,8 +598,9 @@ describe("magi.openHistory command", () => {
       entry: history[0],
     };
     await state.registered["magi.openHistory"]!();
-    expect(state.openedDocs).toHaveLength(2);
-    expect(state.openedDocs[1]!.content).toContain("# MAGI Plan（立案）");
+    expect(state.panels).toHaveLength(1);
+    expect(state.panels[0]!.viewId).toBe("magi.result");
+    expect(state.panels[0]!.html).toContain("<h1>MAGI Plan（立案）</h1>");
   });
 
   it("shows an info message when history is empty", async () => {
@@ -536,7 +632,7 @@ describe("output options", () => {
 
     try {
       await state.registered["magi.plan"]!();
-      expect(state.openedDocs[0]!.language).toBe("file");
+      expect(state.panels).toHaveLength(1);
       const files = await fsp.readdir(nodePath.join(wsDir, ".magi"));
       expect(files.length).toBe(1);
       expect(files[0]).toMatch(/-plan\.md$/);
@@ -545,16 +641,25 @@ describe("output options", () => {
     }
   });
 
-  it("opens the markdown preview when openPreview is on", async () => {
+  it("opens the result panel with a toolbar and posts toolbar commands", async () => {
     activateExtension();
     state.secretsMap = { ...allKeys };
-    state.settings = { envFile: MISSING_ENV_FILE, openPreview: true };
+    state.settings = { envFile: MISSING_ENV_FILE };
     state.inputAnswer = "目標";
     stubFetch(() => chatResponse({ plan_name: "P", summary: "s" }));
 
     await state.registered["magi.plan"]!();
 
-    expect(state.execCommands.some((e) => e.id === "markdown.showPreview")).toBe(true);
+    expect(state.panels).toHaveLength(1);
+    const html = state.panels[0]!.html;
+    expect(html).toContain("data-command=\"save\"");
+    expect(html).toContain("data-command=\"copy\"");
+    expect(html).toContain("data-command=\"close\"");
+    expect(html).toContain("<h2>プランA");
+    expect(state.clipboardText).toBeUndefined();
+
+    await state.panels[0]!.messageHandler!({ command: "copy" });
+    expect(state.clipboardText).toContain("# MAGI Plan（立案）");
   });
 });
 
