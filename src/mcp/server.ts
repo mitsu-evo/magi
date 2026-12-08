@@ -24,7 +24,7 @@ const LOOPBACK = new Set(["127.0.0.1", "::1", "localhost"]);
 
 function log(message: string): void {
   // stdout belongs to the MCP wire protocol in stdio mode.
-  process.stderr.write(`[magi-mcp] ${message}\n`);
+  process.stderr.write(`[magi] ${message}\n`);
 }
 
 function parseCli() {

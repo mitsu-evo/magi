@@ -1,15 +1,15 @@
 import * as fs from "node:fs";
 
 /**
- * Replicates magi-mcp/server.py `_load_env_file` semantics:
- * - utf-8-sig decoding (BOM stripped)
- * - blank lines and `#` comments skipped, lines without "=" skipped
+ * Minimal KEY=VALUE reader for `.env.local`.
+ *
+ * Rules:
+ * - blank lines and `#` comments are ignored, as are lines without "="
  * - key/value split on the first "=", both trimmed
- * - surrounding double quotes stripped first, then single quotes
- *   (Python str.strip('"') removes ALL leading/trailing quote chars)
- * - keys/values containing "<" are treated as unfilled placeholders and
- *   skipped, as are empty keys/values
- * - existing entries win (setdefault semantics)
+ * - surrounding quote characters are stripped (all leading/trailing quotes)
+ * - entries containing "<" are treated as unfilled placeholders and skipped
+ * - an existing key in `env` is never overwritten (first definition wins)
+ * - a UTF-8 BOM is tolerated
  */
 export function loadEnvFileInto(env: Record<string, string>, path: string): void {
   let text: string;

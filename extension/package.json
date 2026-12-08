@@ -98,7 +98,7 @@
       "properties": {
         "magi.envFile": {
           "type": "string",
-          "default": "C:\\AI\\MAGI-System\\.env.local",
+          "default": "C:\\AI\\magi-vscode\\.env.local",
           "description": "共有 .env.local のパス（ENV変数より優先度が低いフォールバック）。${workspaceFolder} と相対パス（ワークスペース基準）が使用可"
         },
         "magi.timeoutMs": {

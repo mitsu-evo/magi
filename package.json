@@ -14,12 +14,11 @@
     "ext:typecheck": "npm --prefix extension run typecheck",
     "ext:build": "npm --prefix extension run build",
     "ext:package": "npm --prefix extension run package",
-    "parity": "node scripts/parity.mjs",
+    "parity": "npm test",
     "smoke": "node scripts/live-smoke.mjs",
     "ci:review": "node scripts/review-diff.mjs",
     "mcp:smoke": "node scripts/mcp-smoke.mjs",
     "mcp:live": "node scripts/mcp-live.mjs",
-    "mcp:diff": "node scripts/mcp-diff.mjs",
     "mcp": "node dist/mcp/server.js"
   },
   "devDependencies": {

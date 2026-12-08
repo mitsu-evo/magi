@@ -5,9 +5,9 @@
 「相談」「立案」「審査」「否決」を行います。
 
 > **クリーンルーム実装について**
-> 本プロジェクトは既存のMAGI-System実装のコード・プロンプト・ファイルを参照せず、
+> 本プロジェクトは他のMAGI実装のコード・プロンプト・ファイルを参照せず、
 > 概念のみを参考に新規に書き起こしたものです。人格プロンプト・ツール仕様・
-> 戻り値の設計はすべて本プロジェクト独自のものです。
+> 戻り値の設計はすべて本プロジェクト独自のものです。単一のリポジトリで完結します。
 
 ## 構成物
 
@@ -65,7 +65,7 @@ node dist\mcp\server.js --transport http --port 8765
   "mcp": {
     "servers": {
       "magi": {
-        "command": "C:\\AI\\magi-mcp\\magi.cmd",
+        "command": "C:\\AI\\magi-vscode\\magi.cmd",
         "args": [],
         "enabled": true
       }
@@ -108,7 +108,7 @@ code --install-extension extension\magi-system-0.2.0.vsix
 
 | キー | 既定 |
 |---|---|
-| `magi.envFile` | `C:\AI\MAGI-System\.env.local` |
+| `magi.envFile` | `C:\AI\magi-vscode\.env.local` |
 | `magi.timeoutMs` | 180000 |
 | `magi.openPreview` / `magi.saveResultsToWorkspace` | false / false |
 | `magi.historyEnabled` / `magi.historyLimit` | true / 20 |
@@ -135,10 +135,8 @@ APIキーは `magi.<unit>.apiKey` として SecretStorage に保存します
 
 ```powershell
 npm run build        # コア + dist/mcp
-npm test             # 98 tests (offline)
-npm run parity       # 抽出/envfile/判定のパリティ（52ケース）
+npm test             # 135 tests (offline, golden fixtures included)
 npm run mcp:smoke    # stdio + http のプロトコル検証（LLM呼び出しなし）
-npm run mcp:diff     # TS MCP と Python版の出力形状比較（実API）
 npm run mcp:live     # MCP経由で実際に magi_plan を呼ぶ
 npm run smoke        # コアを直接叩くライブ検証
 npm run ci:review    # gated diff review（CI用）

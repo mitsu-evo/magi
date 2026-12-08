@@ -1,10 +1,10 @@
 /**
  * Role and task prompts for the three deliberation units.
  *
- * Clean-room implementation: every string below is original prose written for
- * this project. No text is copied from the upstream MAGI-System repository or
- * from the Python prototype; the units share only the general concept of
- * three advisors with different priorities.
+ * Every string below is original prose written for this project. Only the
+ * general concept (three advisors with different priorities, one of them
+ * holding a hard stop) is conventional; the wording, duties and output
+ * contracts are specific to this implementation.
  */
 import type { UnitId } from "./types.js";
 

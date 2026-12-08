@@ -21,7 +21,6 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm test
-      - run: npm run parity
       - run: npm run mcp:smoke
 
   magi-review:

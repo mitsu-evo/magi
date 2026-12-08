@@ -1,12 +1,10 @@
 /**
- * JSON extraction with exact parity to magi-mcp/server.py `_extract_json`:
- *   JSON_BLOCK = re.compile(r"\{.*\}", re.DOTALL)   # first "{" .. last "}"
- *   json.loads(match) -> dict or None
+ * Extracts the first complete JSON object from model output.
  *
- * i.e. take the substring from the first "{" to the last "}", try to parse
- * it, and accept it only if it is a JSON object (not an array/scalar).
- * On parse failure the Python code returns None without retrying other
- * candidates — we do the same.
+ * Strategy: take the slice from the first "{" to the last "}" (models
+ * sometimes wrap JSON in prose or code fences), then parse it strictly and
+ * accept only a plain object. Anything else yields null, which callers treat
+ * as a unit failure rather than silently guessing.
  */
 export function extractFirstJsonObject(text: string): Record<string, unknown> | null {
   const start = text.indexOf("{");

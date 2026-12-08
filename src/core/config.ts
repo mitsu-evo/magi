@@ -49,7 +49,7 @@ export function clampMaxTokens(unit: UnitId, model: string, maxTokens: number): 
   return Math.min(value, MODEL_MAX_TOKENS[unit]);
 }
 
-export const DEFAULT_ENV_FILE = "C:\\AI\\MAGI-System\\.env.local";
+export const DEFAULT_ENV_FILE = "C:\\AI\\magi-vscode\\.env.local";
 
 export interface LoadConfigOptions {
   /** Environment source. Defaults to process.env. */
