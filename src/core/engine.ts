@@ -31,6 +31,11 @@ export interface MagiCallOptions {
   /** Additional trusted hosts for baseUrl (beyond the built-in allow-list). */
   allowedHosts?: string[];
   /**
+   * Units that participate in this deliberation (default: all three).
+   * Selecting fewer units lowers cost; skipped units are reported as such.
+   */
+  participants?: UnitId[];
+  /**
    * Progress hook for live UIs: fires when a unit call starts and when it
    * settles (fulfilled → "done", rejected → "error"). The callback runs on
    * the caller's event loop; failures inside the callback are the caller's
@@ -39,6 +44,22 @@ export interface MagiCallOptions {
   onUnit?: (unit: UnitId, state: "running" | "done" | "error") => void;
   /** consult only: the synthesis (integration) step progress. */
   onSynthesis?: (state: "running" | "done" | "error") => void;
+}
+
+/** Units actually called for this run (never empty; falls back to all). */
+function participantsOf(options: MagiCallOptions | undefined): UnitId[] {
+  const selected = options?.participants?.filter((unit) => UNITS.includes(unit)) ?? [];
+  return selected.length > 0 ? selected : [...UNITS];
+}
+
+/**
+ * veto は BALTHASAR の一票否決が成立条件なので、呼び出し側が参加指定から
+ * 外していても強制的に含める（fail-open を防ぐ）。core 側で保証することで、
+ * 拡張・MCP・CLI のどの入口からでも拒否権席が欠けない。
+ */
+function vetoParticipants(options: MagiCallOptions | undefined): UnitId[] {
+  const selected = participantsOf(options);
+  return selected.includes("BALTHASAR") ? selected : [...UNITS];
 }
 
 /** Wraps a unit call with start/settle notifications (see MagiCallOptions.onUnit). */
@@ -168,9 +189,10 @@ export async function magiConsult(
   options: MagiCallOptions = {},
 ): Promise<ConsultResult> {
   const userMessage = consultUserMessage(topic, context);
+  const unitsCalled = participantsOf(options);
 
   const settled = await Promise.allSettled(
-    UNITS.map((unit) =>
+    unitsCalled.map((unit) =>
       trackUnit(options, unit, () =>
         callUnitJson(
           unit,
@@ -184,7 +206,7 @@ export async function magiConsult(
     ),
   );
 
-  const units = UNITS.map((unit, index) => {
+  const units = unitsCalled.map((unit, index) => {
     const run = settled[index]!;
     const model = configs[unit].model;
     if (run.status !== "fulfilled") {
@@ -200,11 +222,14 @@ export async function magiConsult(
   let synthesis: MagiDict;
   try {
     options.onSynthesis?.("running");
+    // The synthesis unit must be one of the participants; callers normally
+    // pass CASPER (the practical seat) unless it was deselected.
+    const synthesizer: UnitId = unitsCalled.includes("CASPER") ? "CASPER" : unitsCalled[0]!;
     const summaryRaw = await callUnit(
-      "CASPER",
-      configs.CASPER,
+      synthesizer,
+      configs[synthesizer],
       CONSULT_SYNTHESIS_EXTRA,
-      "## 3ユニットの分析\n" + JSON.stringify(units, null, 2),
+      `## ${units.length}ユニットの分析\n` + JSON.stringify(units, null, 2),
       timeoutFor(options),
       options.allowedHosts ?? DEFAULT_ALLOWED_HOSTS,
     );
@@ -234,9 +259,10 @@ export async function magiPlan(
   options: MagiCallOptions = {},
 ): Promise<PlanResult> {
   const userMessage = planUserMessage(topic, context);
+  const unitsCalled = participantsOf(options);
 
   const settled = await Promise.allSettled(
-    UNITS.map((unit) =>
+    unitsCalled.map((unit) =>
       trackUnit(options, unit, () =>
         callUnitJson(
           unit,
@@ -250,7 +276,7 @@ export async function magiPlan(
     ),
   );
 
-  const plans = UNITS.map((unit, index) => {
+  const plans = unitsCalled.map((unit, index) => {
     const letter = PLAN_LETTERS[index]!;
     const run = settled[index]!;
     if (run.status !== "fulfilled") {
@@ -279,9 +305,10 @@ export async function magiReview(
   options: MagiCallOptions = {},
 ): Promise<ReviewResult> {
   const userMessage = `## 対象\n${subject}\n\n## 重点\n${focus || "(指定なし)"}`;
+  const unitsCalled = participantsOf(options);
 
   const settled = await Promise.allSettled(
-    UNITS.map((unit) =>
+    unitsCalled.map((unit) =>
       trackUnit(options, unit, () =>
         callUnitJson(
           unit,
@@ -295,7 +322,7 @@ export async function magiReview(
     ),
   );
 
-  const units = UNITS.map((unit, index) => {
+  const units = unitsCalled.map((unit, index) => {
     const run = settled[index]!;
     const model = configs[unit].model;
     if (run.status !== "fulfilled") {
@@ -352,9 +379,10 @@ export async function magiVeto(
   options: MagiCallOptions = {},
 ): Promise<VetoResult> {
   const userMessage = `## 提案された操作\n${action}\n\n## 影響・補足\n${context || "(なし)"}`;
+  const unitsCalled = vetoParticipants(options);
 
   const settled = await Promise.allSettled(
-    UNITS.map((unit) =>
+    unitsCalled.map((unit) =>
       trackUnit(options, unit, () =>
         callUnitJson(
           unit,
@@ -369,8 +397,12 @@ export async function magiVeto(
   );
 
   const votes = {} as Votes;
-  UNITS.forEach((unit, index) => {
-    votes[unit] = normalizeUnitVote(unit, settled[index]!);
+  UNITS.forEach((unit) => {
+    const index = unitsCalled.indexOf(unit);
+    votes[unit] =
+      index >= 0
+        ? normalizeUnitVote(unit, settled[index]!)
+        : { vote: "ABSTAIN", reason: "(このセッションでは不参加)" };
   });
 
   return { mode: "veto", verdict: vetoDecision(votes), votes };

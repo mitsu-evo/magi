@@ -196,7 +196,13 @@ async function runHttp(host: string, port: number, timeoutMs: number): Promise<v
       // Live deliberation status for status UIs (extension sidebar, scripts).
       if (req.url === "/live" && req.method === "GET") {
         res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify(live.snapshot() ?? { idle: true }));
+        res.end(JSON.stringify({ sessions: live.snapshots() }));
+        return;
+      }
+      if (req.url?.startsWith("/live/") && req.method === "GET") {
+        const sessionId = decodeURIComponent(req.url.slice("/live/".length));
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(live.get(sessionId) ?? { idle: true, sessionId }));
         return;
       }
       const body = await readBodyCapped(req, MAX_BODY_BYTES);

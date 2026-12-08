@@ -54,7 +54,10 @@ export async function resolveUnitConfigs(
     }
 
     const secretKey = secrets ? await secrets.get(SECRET_KEYS[unit]) : undefined;
-    const apiKey = secretKey ?? fromEnv?.apiKey;
+    // Settings entry (plain text, explicitly opted in by the user) is the
+    // last resort before calling the unit unconfigured.
+    const settingsKey = settings.get<string>(`${lower}.apiKey`);
+    const apiKey = secretKey ?? fromEnv?.apiKey ?? (settingsKey?.trim() ? settingsKey.trim() : undefined);
     if (!apiKey) {
       missing.push(unit);
       continue;
@@ -73,7 +76,7 @@ export async function resolveUnitConfigs(
     // user (OutputChannel only). A stale SecretStorage key silently winning
     // over an updated .env.local is the classic trap — now it is visible.
     options.log?.(
-      `[config] ${unit}: key=${secretKey ? "SecretStorage" : fromEnv ? "env/.env.local" : "?"} ` +
+      `[config] ${unit}: key=${secretKey ? "SecretStorage" : fromEnv ? "env/.env.local" : settingsKey ? "settings.json" : "?"} ` +
         `model=${result[unit].model} maxTokens=${result[unit].maxTokens}`,
     );
   }

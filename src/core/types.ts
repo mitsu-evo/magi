@@ -16,6 +16,12 @@ export interface UnitConfig {
    */
   maxTokens: number;
   /**
+   * Reasoning strength preset chosen per unit in the UI (low | medium | high |
+   * max). It maps onto maxTokens in the extension; the core only records it so
+   * reports can show what was used.
+   */
+  reasoning?: ReasoningLevel;
+  /**
    * Ask the provider for a JSON-only reply. All three providers accept
    * `response_format: {type: "json_object"}` (verified live 2026-12), which
    * removes most prose-around-JSON failures. Off by default so providers
@@ -23,6 +29,27 @@ export interface UnitConfig {
    */
   jsonMode?: boolean;
 }
+
+/** Reasoning strength presets exposed in the sidebar input bar. */
+export type ReasoningLevel = "low" | "medium" | "high" | "max";
+
+export const REASONING_LEVELS: readonly ReasoningLevel[] = ["low", "medium", "high", "max"];
+
+/**
+ * Maximum output budget per reasoning level. Values stay within what the
+ * three providers accept and are used as an UPPER CAP (never a raise): the
+ * session budget is min(configured maxTokens, level cap), so a unit that is
+ * configured conservatively stays conservative.
+ */
+export const REASONING_MAX_TOKENS: Record<ReasoningLevel, number> = {
+  low: 8_000,
+  medium: 32_000,
+  high: 131_072,
+  max: 262_144,
+};
+
+/** Default level when the UI does not say otherwise. */
+export const DEFAULT_REASONING: ReasoningLevel = "high";
 
 /** Loose dict to mirror the Python server's JSON payloads. */
 export type MagiDict = Record<string, unknown>;

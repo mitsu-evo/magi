@@ -3,7 +3,7 @@ import * as fsSync from "node:fs";
 import * as path from "node:path";
 import { spawn } from "node:child_process";
 import * as vscode from "vscode";
-import { defaultEnvFile } from "../../src/core/config.js";
+import { defaultEnvFile, loadUnitConfig } from "../../src/core/config.js";
 import { DEFAULT_TIMEOUT_MS } from "../../src/core/engine.js";
 import { loadEnvFileInto } from "../../src/core/envfile.js";
 import { UNITS } from "../../src/core/types.js";
@@ -21,9 +21,12 @@ import { applyNonce, buildGuideHtml } from "./guide-webview.js";
 import type { GuideSnippet } from "./guide-webview.js";
 import { buildResultHtml } from "./result-webview.js";
 import { buildLiveHtml } from "./live-webview.js";
+import type { LiveViewState, UiSession, UiSettingsEntry } from "./live-webview.js";
 import { live } from "../../src/core/live.js";
 import type { LiveMode, LiveRun } from "../../src/core/live.js";
 import type { MagiCallOptions } from "../../src/core/engine.js";
+import { REASONING_MAX_TOKENS } from "../../src/core/types.js";
+import type { ReasoningLevel } from "../../src/core/types.js";
 
 const UNIT_LABEL: Record<UnitId, string> = {
   MELCHIOR: "MELCHIOR-1 (科学者)",
@@ -75,9 +78,9 @@ export function activate(context: vscode.ExtensionContext): void {
     await vscode.commands.executeCommand("magi.live.focus");
   });
 
-  // Sidebar live view: deliberation progress, fed by in-process engine
-  // callbacks and by polling the MCP server's GET /live (runs started from
-  // other clients, e.g. OpenCode, show up here too).
+  // Sidebar live view: parallel session tabs, per-session progress, bottom
+  // input bar and a settings page. Runs started from other clients (via the
+  // MCP server's /live) appear as tabs too.
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider(
       "magi.live",
@@ -86,27 +89,18 @@ export function activate(context: vscode.ExtensionContext): void {
           liveView = view;
           view.webview.options = { enableScripts: true };
           view.webview.html = applyNonce(buildLiveHtml(), generateNonce());
-          view.webview.onDidReceiveMessage(async (message: { command?: string; id?: string }) => {
-            if (message.command === "requestState") {
-              postLive();
-              return;
-            }
-            if (message.command === "run" && typeof message.id === "string") {
-              // Sidebar buttons can only fire MAGI's own commands — never
-              // arbitrary workbench commands from webview content.
-              const runnable = new Set([
-                "magi.consult",
-                "magi.plan",
-                "magi.review",
-                "magi.veto",
-                "magi.openHistory",
-                "magi.showOutput",
-              ]);
-              if (runnable.has(message.id)) {
-                await vscode.commands.executeCommand(message.id);
-              }
+          lastSentState = "";
+          view.webview.onDidReceiveMessage(async (message: ViewMessage) => {
+            try {
+              await handleLiveMessage(message);
+            } catch (error) {
+              outputChannel?.appendLine(
+                `[live] ${message.command}: ${error instanceof Error ? error.message : String(error)}`,
+              );
             }
           });
+          // Resolve key presence (async) and include it in the first render.
+          void refreshKeyPresence().then(() => postLive());
           view.onDidDispose(() => {
             liveView = undefined;
             stopLivePoller();
@@ -114,7 +108,6 @@ export function activate(context: vscode.ExtensionContext): void {
           view.onDidChangeVisibility(() => {
             if (view.visible) {
               startLivePoller();
-              postLive();
             } else {
               stopLivePoller();
             }
@@ -449,35 +442,164 @@ function destinationSummary(configs: Record<UnitId, UnitConfig>): string {
 }
 
 // ---------------------------------------------------------------------------
-// live sidebar view: shared state, polling and engine wiring
+// live sidebar view: sessions, tabs, polling and engine wiring
 // ---------------------------------------------------------------------------
 
 let liveView: vscode.WebviewView | undefined;
-let serverLive: LiveRun | null = null;
-let lastPostedLive = "";
 let livePoller: ReturnType<typeof setInterval> | undefined;
+let lastSentState = "";
+/** Sessions closed by the user: they must not come back from polling. */
+const closedSessionIds = new Set<string>();
+/** Sessions whose result was closed; used to bound the map. */
+const MAX_REMOTE_SESSIONS = 24;
 
-/** Newest of the in-process run and the polled MCP-server run. */
-function currentLive(): LiveRun | null {
-  const local = live.snapshot();
-  const remote = serverLive;
-  if (!local) {
-    return remote;
-  }
-  if (!remote) {
-    return local;
-  }
-  return remote.startedAt >= local.startedAt ? remote : local;
+/** Tab list owned by the extension (the engine's store holds run state). */
+interface UiSessionRecord {
+  sessionId: string;
+  mode: LiveMode;
+  topic: string;
+  result?: string;
+  budget?: number;
+  participantCount?: number;
 }
 
+let sessions: UiSessionRecord[] = [];
+let activeSessionId: string | null = null;
+let liveDefaults = { mode: "consult" as string, participants: ["MELCHIOR", "BALTHASAR", "CASPER"], reasoning: "high" };
+/** True once activate() loaded magi.reasoning into liveDefaults. */
+let defaultsInitialised = false;
+const remoteSessions = new Map<string, LiveRun>();
+let sessionCounter = 0;
+
+let acceptedSeq = 0;
+/** Cached "is a key configured" per unit, refreshed asynchronously. */
+let keyPresence: Record<string, boolean> = {};
+let keyPresenceLoaded = false;
+
+function newSessionRecord(mode: LiveMode, topic: string): string {
+  // One-time: honour the magi.reasoning setting as the sidebar default.
+  if (!defaultsInitialised) {
+    defaultsInitialised = true;
+    const configured = settings().get<string>("reasoning");
+    if (configured && Object.prototype.hasOwnProperty.call(REASONING_MAX_TOKENS, configured)) {
+      liveDefaults = { ...liveDefaults, reasoning: configured };
+    }
+  }
+  const id = `tab-${Date.now()}-${++sessionCounter}`;
+  sessions.push({ sessionId: id, mode, topic });
+  activeSessionId = id;
+  return id;
+}
+
+/** Builds the state object the webview renders from. */
+function liveUiState(): LiveViewState {
+  const local = new Map(live.snapshots().map((run) => [run.sessionId, run] as const));
+  const ui: UiSession[] = sessions.map((record) => {
+    const run = local.get(record.sessionId) ?? remoteSessions.get(record.sessionId);
+    return {
+      sessionId: record.sessionId,
+      mode: record.mode,
+      topic: record.topic,
+      startedAt: run?.startedAt ?? new Date().toISOString(),
+      finishedAt: run?.finishedAt,
+      units: run?.units ?? {},
+      synthesis: run?.synthesis,
+      verdict: run?.verdict,
+      error: run?.error,
+      hasResult: Boolean(record.result),
+      budget: record.budget,
+      participantCount: record.participantCount,
+    };
+  });
+  // Runs started by other clients (MCP) show up as read-only tabs.
+  for (const [sessionId, run] of remoteSessions) {
+    if (sessions.some((record) => record.sessionId === sessionId)) {
+      continue;
+    }
+    ui.push({
+      sessionId,
+      mode: run.mode,
+      topic: run.topic,
+      startedAt: run.startedAt,
+      finishedAt: run.finishedAt,
+      units: run.units,
+      synthesis: run.synthesis,
+      verdict: run.verdict,
+      error: run.error,
+    });
+  }
+  return {
+    sessions: ui,
+    activeId: activeSessionId,
+    defaults: liveDefaults,
+    settings: readUiSettings(),
+    acceptedSeq,
+  };
+}
+
+function readUiSettings(): { melchior: UiSettingsEntry; balthasar: UiSettingsEntry; casper: UiSettingsEntry } {
+  const read = (unit: "melchior" | "balthasar" | "casper"): UiSettingsEntry => ({
+    model: settings().get<string>(`${unit}.model`) ?? "",
+    baseUrl: settings().get<string>(`${unit}.baseUrl`) ?? "",
+    // Presence only — resolved (async) across SecretStorage/env/settings in
+    // refreshKeyPresence(). Never the secret value itself.
+    apiKeySet: keyPresence[unit] ?? Boolean(settings().get<string>(`${unit}.apiKey`)?.trim()),
+  });
+  return { melchior: read("melchior"), balthasar: read("balthasar"), casper: read("casper") };
+}
+
+/**
+ * Resolves whether each unit has a key using the same precedence as
+ * resolveUnitConfigs (SecretStorage → env/.env.local → settings.json) and
+ * caches the booleans so the webview can render "configured / not".
+ */
+async function refreshKeyPresence(): Promise<boolean> {
+  const envFileRaw = settings().get<string>("envFile");
+  let envFile: string | undefined;
+  if (envFileRaw) {
+    envFile = extensionContext ? resolveEnvFilePath(envFileRaw) : envFileRaw;
+  }
+  const next: Record<string, boolean> = {};
+  for (const unit of UNITS) {
+    let present = false;
+    try {
+      const secret = secretStorage ? await secretStorage.get(SECRET_KEYS[unit]) : undefined;
+      present = Boolean(secret);
+    } catch {
+      present = false;
+    }
+    if (!present) {
+      try {
+        loadUnitConfig(unit, { envFile });
+        present = true;
+      } catch {
+        present = false;
+      }
+    }
+    const lower = unit.toLowerCase();
+    if (!present) {
+      present = Boolean(settings().get<string>(`${lower}.apiKey`)?.trim());
+    }
+    next[lower] = present;
+  }
+  const changed = !keyPresenceLoaded || JSON.stringify(next) !== JSON.stringify(keyPresence);
+  keyPresence = next;
+  keyPresenceLoaded = true;
+  return changed;
+}
+
+/** Pushes state to the webview; patches the DOM instead of reloading HTML. */
 function postLive(): void {
-  const state = currentLive();
-  const serialized = JSON.stringify(state);
-  if (serialized === lastPostedLive) {
+  if (!liveView) {
     return;
   }
-  lastPostedLive = serialized;
-  void liveView?.webview.postMessage({ type: "state", state });
+  const state = liveUiState();
+  const serialized = JSON.stringify(state);
+  if (serialized === lastSentState) {
+    return;
+  }
+  lastSentState = serialized;
+  void liveView.webview.postMessage({ type: "state", state });
 }
 
 function startLivePoller(): void {
@@ -491,9 +613,37 @@ function startLivePoller(): void {
       if (!res.ok) {
         return;
       }
-      const body = (await res.json()) as LiveRun | { idle: true };
-      if (!("idle" in body)) {
-        serverLive = body;
+      const body = (await res.json()) as { sessions?: LiveRun[] };
+      const incoming = body.sessions ?? [];
+      let changed = false;
+      // Replace (not merge) so sessions the server dropped disappear here too.
+      const nextRemote = new Map<string, LiveRun>();
+      for (const run of incoming) {
+        if (closedSessionIds.has(run.sessionId)) {
+          continue;
+        }
+        nextRemote.set(run.sessionId, run);
+        changed = true;
+      }
+      // Forget results for sessions that ended remotely.
+      for (const sessionId of remoteSessions.keys()) {
+        if (!nextRemote.has(sessionId)) {
+          changed = true;
+        }
+      }
+      remoteSessions.clear();
+      for (const [sessionId, run] of nextRemote) {
+        remoteSessions.set(sessionId, run);
+      }
+      // Bound the map so a long-lived server cannot grow it without limit.
+      while (remoteSessions.size > MAX_REMOTE_SESSIONS) {
+        const oldest = remoteSessions.keys().next().value;
+        if (oldest === undefined) {
+          break;
+        }
+        remoteSessions.delete(oldest);
+      }
+      if (changed) {
         postLive();
       }
     } catch {
@@ -509,15 +659,319 @@ function stopLivePoller(): void {
   }
 }
 
+interface ViewMessage {
+  command?: string;
+  id?: string;
+  sessionId?: string;
+  unit?: string;
+  topic?: string;
+  mode?: string;
+  participants?: string[];
+  reasoning?: string;
+  entries?: Record<string, { model?: string; baseUrl?: string; apiKey?: string }>;
+}
+
+async function handleLiveMessage(message: ViewMessage): Promise<void> {
+  switch (message.command) {
+    case "ready":
+    case "requestState":
+      postLive();
+      return;
+    case "newSession": {
+      const record = { sessionId: `tab-${Date.now()}-${++sessionCounter}`, mode: liveDefaults.mode, topic: "" } as UiSessionRecord;
+      sessions.push(record);
+      activeSessionId = record.sessionId;
+      postLive();
+      return;
+    }
+    case "activate":
+      if (typeof message.sessionId === "string") {
+        activeSessionId = message.sessionId;
+        postLive();
+      }
+      return;
+    case "closeSession":
+      if (typeof message.sessionId === "string") {
+        closedSessionIds.add(message.sessionId);
+        sessions = sessions.filter((record) => record.sessionId !== message.sessionId);
+        remoteSessions.delete(message.sessionId);
+        if (activeSessionId === message.sessionId) {
+          activeSessionId = sessions.length > 0 ? sessions[sessions.length - 1]!.sessionId : null;
+        }
+        postLive();
+      }
+      return;
+    case "openSettings":
+      activeSessionId = "__settings__";
+      postLive();
+      return;
+    case "defaults":
+      if (message.mode) {
+        liveDefaults = { ...liveDefaults, mode: message.mode };
+      }
+      if (Array.isArray(message.participants) && message.participants.length > 0) {
+        liveDefaults = { ...liveDefaults, participants: message.participants };
+      }
+      if (message.reasoning) {
+        liveDefaults = { ...liveDefaults, reasoning: message.reasoning };
+      }
+      return;
+    case "submit":
+      await submitFromSidebar(message);
+      return;
+    case "saveSettings":
+      await saveSidebarSettings(message.entries ?? {});
+      return;
+    case "clearApiKey": {
+      const unit = message.unit;
+      if (unit === "melchior" || unit === "balthasar" || unit === "casper") {
+        const confirm = await vscode.window.showWarningMessage(
+          `MAGI: ${unit.toUpperCase()} の settings.json に保存したAPIキーを削除しますか？` +
+            `（SecretStorage と .env.local のキーは削除されません）`,
+          { modal: true },
+          "削除する",
+        );
+        if (confirm === "削除する") {
+          await settings().update(`${unit}.apiKey`, undefined, vscode.ConfigurationTarget.Global);
+          outputChannel?.appendLine(`[live] cleared ${unit}.apiKey from settings.json`);
+          await refreshKeyPresence();
+          postLive();
+        }
+      }
+      return;
+    }
+    case "openResult": {
+      const record = sessions.find((entry) => entry.sessionId === message.sessionId);
+      if (record?.result) {
+        await showResultPanel({
+          mode: record.mode,
+          title: record.topic,
+          date: new Date().toISOString(),
+          markdown: record.result,
+        });
+      }
+      return;
+    }
+    case "saveResult": {
+      const record = sessions.find((entry) => entry.sessionId === message.sessionId);
+      if (record?.result) {
+        const folders = vscode.workspace.workspaceFolders ?? [];
+        const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+        const defaultUri = folders.length > 0
+          ? vscode.Uri.file(path.join(folders[0]!.uri.fsPath, ".magi", `${stamp}-${record.mode}.md`))
+          : vscode.Uri.file(`${stamp}-${record.mode}.md`);
+        const target = await vscode.window.showSaveDialog({
+          defaultUri,
+          filters: { Markdown: ["md"] },
+        });
+        if (target) {
+          await vscode.workspace.fs.writeFile(target, Buffer.from(record.result, "utf-8"));
+          await vscode.window.showInformationMessage(`MAGI: 保存しました (${target.fsPath})`);
+        }
+      }
+      return;
+    }
+    case "run":
+      // Sidebar buttons can only fire MAGI's own commands.
+      if (typeof message.id === "string") {
+        const runnable = new Set([
+          "magi.consult",
+          "magi.plan",
+          "magi.review",
+          "magi.veto",
+          "magi.openHistory",
+          "magi.showOutput",
+        ]);
+        if (runnable.has(message.id)) {
+          await vscode.commands.executeCommand(message.id);
+        }
+      }
+      return;
+    default:
+      return;
+  }
+}
+
+async function saveSidebarSettings(
+  entries: Record<string, { model?: string; baseUrl?: string; apiKey?: string }>,
+): Promise<void> {
+  for (const unit of ["melchior", "balthasar", "casper"] as const) {
+    const entry = entries[unit];
+    if (!entry) {
+      continue;
+    }
+    if (entry.model !== undefined) {
+      await settings().update(`${unit}.model`, entry.model, vscode.ConfigurationTarget.Global);
+    }
+    if (entry.baseUrl !== undefined) {
+      await settings().update(`${unit}.baseUrl`, entry.baseUrl, vscode.ConfigurationTarget.Global);
+    }
+    // An explicit empty string clears the stored key; undefined (field left
+    // untouched and empty) keeps whatever SecretStorage/.env provides.
+    if (entry.apiKey) {
+      await settings().update(`${unit}.apiKey`, entry.apiKey, vscode.ConfigurationTarget.Global);
+    }
+  }
+  outputChannel?.appendLine("[live] settings saved from sidebar");
+  await refreshKeyPresence();
+  postLive();
+}
+
+function reasoningMaxTokens(level: string): number {
+  return REASONING_MAX_TOKENS[(level as ReasoningLevel) ?? "high"] ?? REASONING_MAX_TOKENS.high;
+}
+
+/**
+ * Applies a reasoning level to a unit config as a cap, never as a raise:
+ * min(configured, levelCap). A conservative per-unit setting must survive the
+ * UI's level picker; the level only lowers it.
+ */
+function applyReasoningCap(config: UnitConfig, level: ReasoningLevel): UnitConfig {
+  const cap = reasoningMaxTokens(level);
+  return {
+    ...config,
+    maxTokens: Math.min(config.maxTokens, cap),
+    reasoning: level,
+  };
+}
+
+/**
+ * veto の拒否権席 (BALTHASAR) は省略できない。fail-safe を保つため、
+ * 参加指定から外されていても強制的に含める。
+ */
+function ensureVetoSeat(participants: UnitId[]): UnitId[] {
+  const set = new Set(participants.length > 0 ? participants : [...UNITS]);
+  set.add("BALTHASAR");
+  return UNITS.filter((unit) => set.has(unit));
+}
+
+/**
+ * Runs a deliberation started from the sidebar input bar: creates (or reuses)
+ * a tab, streams unit progress into it and stores the rendered result.
+ */
+async function submitFromSidebar(message: ViewMessage): Promise<void> {
+  const topic = (message.topic ?? "").trim();
+  if (!topic) {
+    return;
+  }
+  // Acknowledge immediately so the webview releases its send lock even if
+  // config resolution below fails.
+  acceptedSeq++;
+  const mode = (message.mode ?? liveDefaults.mode) as LiveMode;
+  const participants = (message.participants?.length ? message.participants : liveDefaults.participants) as UnitId[];
+  const reasoning = message.reasoning ?? liveDefaults.reasoning;
+
+  const sessionId = newSessionRecord(mode, topic);
+  // Begin the run BEFORE resolving configs: if config resolution fails, the
+  // error must land in this session (and the tab must show it), not in a
+  // session that never existed.
+  live.begin(sessionId, mode, topic, {
+    MELCHIOR: "",
+    BALTHASAR: "",
+    CASPER: "",
+  }, mode === "veto" ? ensureVetoSeat(participants) : participants);
+  postLive();
+  void liveView?.show(true);
+
+  let configs: Record<UnitId, UnitConfig>;
+  try {
+    configs = await resolveConfigs();
+  } catch (error) {
+    live.setError(sessionId, error instanceof Error ? error.message : String(error));
+    live.finish(sessionId);
+    postLive();
+    return;
+  }
+  // Record the real models now that they are known.
+  for (const unit of Object.keys(configs) as UnitId[]) {
+    live.updateUnitModel(sessionId, unit, configs[unit].model);
+  }
+  // Reasoning strength caps (never raises) the per-unit budget for this
+  // session, and veto always keeps the veto seat.
+  const level = (reasoning as ReasoningLevel) ?? "high";
+  for (const unit of Object.keys(configs) as UnitId[]) {
+    configs[unit] = applyReasoningCap(configs[unit], level);
+  }
+  const effectiveParticipants = mode === "veto" ? ensureVetoSeat(participants) : participants;
+  const record = sessions.find((entry) => entry.sessionId === sessionId);
+  if (record) {
+    // Show the real effective cap: the smallest post-cap budget in the run.
+    const budgets = effectiveParticipants.map((unit) => configs[unit]?.maxTokens ?? 0).filter((n) => n > 0);
+    record.budget = budgets.length > 0 ? Math.min(...budgets) : undefined;
+    record.participantCount = effectiveParticipants.length;
+  }
+
+  const callOptions: MagiCallOptions = {
+    timeoutMs: timeoutMs(),
+    participants: effectiveParticipants,
+    onUnit: (unit, state) => {
+      live.updateUnit(sessionId, unit, state);
+      postLive();
+    },
+    onSynthesis: (state) => {
+      live.setSynthesis(sessionId, state);
+      postLive();
+    },
+  };
+
+  try {
+    const markdown = await withMagiProgress(
+      `MAGI: ${participants.length}ユニットが${
+        mode === "consult" ? "審議" : mode === "plan" ? "立案" : mode === "review" ? "審査" : "採決"
+      }中...`,
+      async () => {
+        switch (mode) {
+          case "plan": {
+            const result = await magiPlan(configs, topic, "", callOptions);
+            return renderPlan(result);
+          }
+          case "review": {
+            const result = await magiReview(configs, topic, "", callOptions);
+            return renderReview(result, {
+              minSeverity: settings().get<string>("reviewMinSeverity") ?? "low",
+            });
+          }
+          case "veto": {
+            const result = await magiVeto(configs, topic, "", callOptions);
+            live.setVerdict(sessionId, result.verdict);
+            return renderVeto(result);
+          }
+          case "consult":
+          default: {
+            const result = await magiConsult(configs, topic, "", callOptions);
+            return renderConsult(result);
+          }
+        }
+      },
+    );
+    const record = sessions.find((entry) => entry.sessionId === sessionId);
+    if (record) {
+      record.result = markdown;
+    }
+    await appendHistory(mode, topic, markdown);
+    live.finish(sessionId);
+    postLive();
+    await showResultPanel({ mode, title: topic, date: new Date().toISOString(), markdown });
+  } catch (error) {
+    live.setError(sessionId, error instanceof Error ? error.message : String(error));
+    live.finish(sessionId);
+    postLive();
+    throw error;
+  }
+}
+
 /** Runs one deliberation while mirroring every unit transition to the live view. */
 async function runWithLive<T>(
   mode: LiveMode,
   topic: string,
   configs: Record<UnitId, UnitConfig>,
   call: (opts: MagiCallOptions) => Promise<T>,
-  after?: (result: T) => void,
+  after?: (result: T, sessionId: string) => void,
 ): Promise<T> {
+  const sessionId = newSessionRecord(mode, topic);
+  lastRunSessionId = sessionId;
   live.begin(
+    sessionId,
     mode,
     topic,
     Object.fromEntries(Object.entries(configs).map(([unit, config]) => [unit, config.model])) as Record<
@@ -530,25 +984,33 @@ async function runWithLive<T>(
   const opts: MagiCallOptions = {
     timeoutMs: timeoutMs(),
     onUnit: (unit, state) => {
-      live.updateUnit(unit, state);
+      live.updateUnit(sessionId, unit, state);
       postLive();
     },
     onSynthesis: (state) => {
-      live.setSynthesis(state);
+      live.setSynthesis(sessionId, state);
       postLive();
     },
   };
   try {
     const result = await call(opts);
-    after?.(result);
-    live.finish();
+    after?.(result, sessionId);
+    live.finish(sessionId);
     postLive();
     return result;
   } catch (error) {
-    live.finish();
+    live.setError(sessionId, error instanceof Error ? error.message : String(error));
+    live.finish(sessionId);
     postLive();
     throw error;
   }
+}
+
+/** Session that started most recently (used by command-based runs). */
+let lastRunSessionId: string | null = null;
+
+function sessionIdOfLastRun(): string {
+  return lastRunSessionId ?? "";
 }
 
 // ---------------------------------------------------------------------------
@@ -640,7 +1102,7 @@ async function runVeto(channel: vscode.OutputChannel): Promise<void> {
         action.slice(0, 120),
         configs,
         (opts) => magiVeto(configs, action, context, opts),
-        (r) => live.setVerdict(r.verdict),
+        (value) => live.setVerdict(sessionIdOfLastRun(), value.verdict),
       );
       channel.appendLine(`[veto] action=${action.length}chars -> ${r.verdict}`);
       return r;

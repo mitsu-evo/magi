@@ -103,24 +103,31 @@ export function createMagiServer(options: ToolServerOptions): McpServer {
   });
 
   /** Call options that mirror every unit transition into the live store. */
-  const liveOptions = (mode: "consult" | "plan" | "review" | "veto", subject: string) => {
-    return async <T>(configs: Record<UnitId, UnitConfig>, run: (opts: MagiCallOptions) => Promise<T>): Promise<T> => {
-      live.begin(
-        mode,
-        subject,
-        Object.fromEntries(UNITS.map((unit) => [unit, configs[unit].model])) as Record<UnitId, string>,
-      );
+  const liveOptions = (mode: "consult" | "plan" | "review" | "veto", subject: string, sessionId?: string) => {
+    return async <T>(
+      configs: Record<UnitId, UnitConfig>,
+      run: (opts: MagiCallOptions) => Promise<T>,
+      participants?: UnitId[],
+    ): Promise<T> => {
+      const session = sessionId?.trim() || live.newSessionId();
+      const models = Object.fromEntries(UNITS.map((unit) => [unit, configs[unit].model])) as Record<
+        UnitId,
+        string
+      >;
+      live.begin(session, mode, subject, models, participants);
       const opts: MagiCallOptions = {
         timeoutMs: options.timeoutMs,
-        onUnit: (unit, state) => live.updateUnit(unit, state),
-        onSynthesis: (state) => live.setSynthesis(state),
+        participants,
+        onUnit: (unit, state) => live.updateUnit(session, unit, state),
+        onSynthesis: (state) => live.setSynthesis(session, state),
       };
       try {
         const result = await run(opts);
-        live.finish();
+        live.finish(session);
         return result;
       } catch (error) {
-        live.finish();
+        live.setError(session, error instanceof Error ? error.message : String(error));
+        live.finish(session);
         throw error;
       }
     };
@@ -143,13 +150,24 @@ export function createMagiServer(options: ToolServerOptions): McpServer {
           .max(MAX_CONTEXT_CHARS)
           .optional()
           .describe("前提・制約・関係するコードの要約（20000文字まで）。"),
+        sessionId: z
+          .string()
+          .max(64)
+          .optional()
+          .describe("ライブ表示のセッションID（省略時は自動採番）。並列実行時に区別するために使う。"),
+        participants: z
+          .array(z.enum(["MELCHIOR", "BALTHASAR", "CASPER"]))
+          .optional()
+          .describe("参加させるユニット（省略時は全3席）。"),
       },
     },
-    async ({ topic, context }) => {
+    async ({ topic, context, sessionId, participants }) => {
       try {
         const configs = await options.loadConfigs();
-        const withLive = liveOptions("consult", topic);
-        return textResult(await withLive(configs, (opts) => magiConsult(configs, topic, context ?? "", opts)));
+        const withLive = liveOptions("consult", topic, sessionId);
+        return textResult(
+          await withLive(configs, (opts) => magiConsult(configs, topic, context ?? "", opts), participants),
+        );
       } catch (error) {
         return errorResult(error);
       }
@@ -172,13 +190,20 @@ export function createMagiServer(options: ToolServerOptions): McpServer {
           .max(MAX_CONTEXT_CHARS)
           .optional()
           .describe("既存コードや制約の要約（20000文字まで）。"),
+        sessionId: z.string().max(64).optional().describe("ライブ表示のセッションID（省略時は自動採番）。"),
+        participants: z
+          .array(z.enum(["MELCHIOR", "BALTHASAR", "CASPER"]))
+          .optional()
+          .describe("参加させるユニット（省略時は全3席）。"),
       },
     },
-    async ({ topic, context }) => {
+    async ({ topic, context, sessionId, participants }) => {
       try {
         const configs = await options.loadConfigs();
-        const withLive = liveOptions("plan", topic);
-        return textResult(await withLive(configs, (opts) => magiPlan(configs, topic, context ?? "", opts)));
+        const withLive = liveOptions("plan", topic, sessionId);
+        return textResult(
+          await withLive(configs, (opts) => magiPlan(configs, topic, context ?? "", opts), participants),
+        );
       } catch (error) {
         return errorResult(error);
       }
@@ -197,16 +222,23 @@ export function createMagiServer(options: ToolServerOptions): McpServer {
           .max(MAX_SUBJECT_CHARS)
           .describe("査定対象。コード本体・diff・設計の要約（60000文字まで）。"),
         focus: z.string().max(2_000).optional().describe("特に見てほしい観点。"),
+        sessionId: z.string().max(64).optional().describe("ライブ表示のセッションID（省略時は自動採番）。"),
+        participants: z
+          .array(z.enum(["MELCHIOR", "BALTHASAR", "CASPER"]))
+          .optional()
+          .describe("参加させるユニット（省略時は全3席）。"),
       },
     },
-    async ({ subject, focus }) => {
+    async ({ subject, focus, sessionId, participants }) => {
       try {
         const configs = await options.loadConfigs();
         // Oversized subjects starve the reasoning budget (measured), so they
         // are compressed automatically instead of failing.
         const compressed = compressSubject(subject);
-        const withLive = liveOptions("review", "(review)");
-        return textResult(await withLive(configs, (opts) => magiReview(configs, compressed, focus ?? "", opts)));
+        const withLive = liveOptions("review", "(review)", sessionId);
+        return textResult(
+          await withLive(configs, (opts) => magiReview(configs, compressed, focus ?? "", opts), participants),
+        );
       } catch (error) {
         return errorResult(error);
       }
@@ -226,14 +258,24 @@ export function createMagiServer(options: ToolServerOptions): McpServer {
           .max(MAX_CONTEXT_CHARS)
           .optional()
           .describe("対象範囲・影響・取り消し可否。"),
+        sessionId: z.string().max(64).optional().describe("ライブ表示のセッションID（省略時は自動採番）。"),
+        participants: z
+          .array(z.enum(["MELCHIOR", "BALTHASAR", "CASPER"]))
+          .optional()
+          .describe("参加させるユニット（省略時は全3席）。"),
       },
     },
-    async ({ action, context }) => {
+    async ({ action, context, sessionId, participants }) => {
       try {
         const configs = await options.loadConfigs();
-        const withLive = liveOptions("veto", action);
-        const result = await withLive(configs, (opts) => magiVeto(configs, action, context ?? "", opts));
-        live.setVerdict(result.verdict);
+        const session = sessionId?.trim() || live.newSessionId();
+        const withLive = liveOptions("veto", action, session);
+        const result = await withLive(
+          configs,
+          (opts) => magiVeto(configs, action, context ?? "", opts),
+          participants,
+        );
+        live.setVerdict(session, result.verdict);
         return textResult(result);
       } catch (error) {
         return errorResult(error);
@@ -244,15 +286,20 @@ export function createMagiServer(options: ToolServerOptions): McpServer {
   server.registerTool(
     "magi_live",
     {
-      title: "MAGI live status (current deliberation progress)",
+      title: "MAGI live status (deliberation progress of all sessions)",
       description:
-        "審議の進行状況を返す。実行中/直近の1回のみ。unitsは各ユニットの状態" +
-        "(running|done|error)、consultはsynthesis(統合)、vetoはverdict(判定)を含む。" +
-        "実行中にポーリングして進捗表示に使える。",
-      inputSchema: {},
+        "審議の進行状況を返す。並列実行中の全セッション（最大12件、古い順）を返す。" +
+        "unitsは各ユニットの状態(running|done|error|skipped)、consultはsynthesis(統合)、" +
+        "vetoはverdict(判定)を含む。sessionId引数で1件に絞れる。実行中にポーリングして進捗表示に使える。",
+      inputSchema: {
+        sessionId: z.string().max(64).optional().describe("特定セッションのみ取得する場合に指定。"),
+      },
     },
-    async () => {
-      return textResult(live.snapshot() ?? { idle: true });
+    async ({ sessionId }) => {
+      if (sessionId) {
+        return textResult(live.get(sessionId) ?? { idle: true, sessionId });
+      }
+      return textResult({ sessions: live.snapshots() });
     },
   );
 
