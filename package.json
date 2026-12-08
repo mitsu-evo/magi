@@ -15,7 +15,8 @@
     "ext:build": "npm --prefix extension run build",
     "ext:package": "npm --prefix extension run package",
     "parity": "node scripts/parity.mjs",
-    "smoke": "node scripts/live-smoke.mjs"
+    "smoke": "node scripts/live-smoke.mjs",
+    "ci:review": "node scripts/review-diff.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

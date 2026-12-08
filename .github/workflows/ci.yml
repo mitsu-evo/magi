@@ -1,0 +1,45 @@
+name: MAGI gates
+
+# コスト制御: review-diff.mjs 内のゲートが「呼ぶ価値」を先に判定する
+#   - シークレット検知で失敗したら外部APIに一切送信しない
+#   - min-lines 未満のdiffはスキップ（MAGI不発）
+#   - overall=critical のときのみ失敗（exit 1）
+on:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm test
+      - run: npm run parity
+
+  magi-review:
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: MAGI diff review (gated)
+        env:
+          MELCHIOR_API_KEY: ${{ secrets.MELCHIOR_API_KEY }}
+          BALTHASAR_API_KEY: ${{ secrets.BALTHASAR_API_KEY }}
+          CASPER_API_KEY: ${{ secrets.CASPER_API_KEY }}
+          BALTHASAR_MAX_TOKENS: "12000"
+        run: npm run ci:review -- --base origin/${{ github.base_ref }} --min-lines 40
