@@ -177,22 +177,21 @@ async function runHttp(host: string, port: number, timeoutMs: number): Promise<v
         res.end(JSON.stringify({ error: "unauthorized" }));
         return;
       }
-      if (inFlight >= MAX_IN_FLIGHT) {
-        // Finding #3/#4: bounded concurrency; refuse rather than queue
-        // unbounded work that would hold memory and API quota.
-        res.writeHead(503, { "Content-Type": "application/json", "Retry-After": "5" });
-        res.end(JSON.stringify({ error: "busy" }));
-        return;
-      }
-      // Finding: request bodies must be bounded before they reach the SDK.
       const body = await readBodyCapped(req, MAX_BODY_BYTES);
       if (body === undefined) {
         res.writeHead(413, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ error: "payload_too_large" }));
         return;
       }
-
+      // Claim a slot synchronously after the last await, so concurrent
+      // requests cannot both pass the check (TOCTOU, review #3).
+      if (inFlight >= MAX_IN_FLIGHT) {
+        res.writeHead(503, { "Content-Type": "application/json", "Retry-After": "5" });
+        res.end(JSON.stringify({ error: "busy" }));
+        return;
+      }
       inFlight++;
+
       try {
         // Stateless mode: an McpServer can hold only one transport, so each
         // request gets its own pair and no session state can leak.

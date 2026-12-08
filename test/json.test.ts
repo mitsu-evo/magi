@@ -25,9 +25,22 @@ describe("parseModelJson", () => {
     expect(parseModelJson('{"a": "say \\"hi\\""}')?.value).toEqual({ a: 'say "hi"' });
   });
 
-  it("takes the last balanced candidate when the model restates the answer", () => {
+  it("takes the first complete top-level object (never a later restatement)", () => {
+    // Deliberately NOT the last candidate: picking a later object could
+    // promote a nested finding into the envelope (fail-open, review #3).
     const text = '{"draft":true}\n最終回答:\n{"findings":[],"overall":"ok"}';
-    expect(parseModelJson(text)?.value).toEqual({ findings: [], overall: "ok" });
+    const parsed = parseModelJson(text);
+    expect(parsed?.value).toEqual({ draft: true });
+    expect(parsed?.extracted).toBe(true);
+  });
+
+  it("does not treat a nested object as the envelope", () => {
+    const text = '{"findings":[{"severity":"high"}],"overall":"critical"';
+    const parsed = parseModelJson(text);
+    // The envelope is recovered (repaired) or refused — never the inner node.
+    if (parsed) {
+      expect(parsed.value).not.toEqual({ severity: "high" });
+    }
   });
 
   it("repairs a truncated object and flags it", () => {

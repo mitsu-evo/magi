@@ -18,6 +18,18 @@ export const DEFAULT_MODEL: Record<UnitId, string> = {
 export const DEFAULT_MAX_TOKENS = 1600;
 
 /**
+ * Per-unit defaults. Reasoning models need a large output budget (measured:
+ * ~47 K characters of reasoning for a 35 KB review), otherwise their content
+ * comes back empty. Stating it here keeps `DEFAULT_MAX_TOKENS` meaningful for
+ * non-reasoning units instead of being overridden by the clamp on every call.
+ */
+export const DEFAULT_MAX_TOKENS_BY_UNIT: Record<UnitId, number> = {
+  MELCHIOR: 131_072,
+  BALTHASAR: 131_072,
+  CASPER: 8_000,
+};
+
+/**
  * Per-unit OUTPUT token caps.
  *
  * Measured 2026-12: all three providers accept up to 1_048_576 for
@@ -90,9 +102,7 @@ export function loadUnitConfig(unit: UnitId, options: LoadConfigOptions = {}): U
 
   const maxTokensFromEnv = Number(pick("MAX_TOKENS"));
   const model = pick("MODEL") || DEFAULT_MODEL[unit];
-  // Non-reasoning units still need headroom for a multi-finding JSON answer;
-  // 1600 truncated CASPER's replies (measured).
-  const fallbackTokens = unit === "CASPER" ? 8_000 : DEFAULT_MAX_TOKENS;
+  const fallbackTokens = DEFAULT_MAX_TOKENS_BY_UNIT[unit];
   const maxTokens =
     options.maxTokens?.[unit] ??
     (Number.isFinite(maxTokensFromEnv) && maxTokensFromEnv > 0 ? maxTokensFromEnv : fallbackTokens);

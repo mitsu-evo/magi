@@ -44,8 +44,22 @@ describe("compressSubject", () => {
     expect(out).not.toContain("filler comment 12");
   });
 
-  it("marks elided regions so nothing looks silently truncated", () => {
-    const out = compressSubject(sample, { maxChars: 2000 });
-    expect(out).toMatch(/… \d+行省略（自動圧縮）…/);
+  it("keeps risk-carrying comments (review #3: compression must not hide danger)", () => {
+    const risky = [
+      "# Service",
+      "// SECURITY: never trust this header",
+      "// TODO: remove the bypass below",
+      ...Array.from({ length: 500 }, (_, i) => `const filler${i} = ${i};`),
+    ].join("\n");
+    const out = compressSubject(risky, { maxChars: 1500 });
+    expect(out).toContain("SECURITY: never trust this header");
+    expect(out).toContain("TODO: remove the bypass");
+  });
+
+  it("does not claim only comments were removed", () => {
+    const code = Array.from({ length: 500 }, (_, i) => `const value${i} = compute(${i});`).join("\n");
+    const out = compressSubject(code, { maxChars: 1200 });
+    // Code lines get dropped, so the footer must admit it.
+    expect(out).toMatch(/密度の低いコード行 \d+ 行も省略/);
   });
 });

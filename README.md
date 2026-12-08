@@ -118,15 +118,137 @@ code --install-extension extension\magi-system-0.2.0.vsix
 APIキーは `magi.<unit>.apiKey` として SecretStorage に保存します
 （優先順位: SecretStorage → 環境変数/`.env.local`）。
 
+## ハーネス別の導入手順
+
+MCPサーバーは **stdio** と **HTTP** の両方を提供します。どのクライアントでも
+「起動コマンド」か「URL」のどちらかを設定するだけです。
+
+### 共通の準備
+
+```powershell
+cd C:\AI\magi-vscode
+npm install
+npm run build          # dist/mcp/server.js ができる
+Copy-Item .env.local.example .env.local   # 初回のみ。APIキーを記入
+```
+
+`.env.local` は git 管理外です。キーは `<UNIT>_API_KEY` の形で書きます。
+VS Code拡張を使う場合だけ SecretStorage に取り込むと、設定ファイルにキーを
+置かずに済みます（`MAGI: .env.local からAPIキーを取り込む`）。
+
+---
+
+### VS Code（拡張機能）
+
+```powershell
+npm install --prefix extension
+npm run ext:package
+code --install-extension extension\magi-system-0.2.0.vsix
+```
+
+- コマンドパレットで「MAGI」→ 相談 / 立案 / 審査 / 否決チェック
+- `Ctrl+Alt+C` / `Ctrl+Alt+P` / `Ctrl+Alt+R`、エディタ右クリック、ステータスバー `📢 MAGI`
+- 結果はMarkdownタブで開き、履歴にも残ります
+- 設定は `settings.json` の `magi.*`（`magi.envFile` / `magi.timeoutMs` / `magi.<unit>.*`）
+
+拡張はコアを直接呼ぶので **MCPサーバーを起動する必要はありません**。
+
+---
+
+### OpenCode
+
+`%USERPROFILE%\.config\opencode\opencode.jsonc`:
+
+```jsonc
+{
+  "mcp": {
+    "servers": {
+      "magi": {
+        "command": "C:\\AI\\magi-mcp\\magi.cmd",
+        "args": [],
+        "enabled": true
+      }
+    }
+  }
+}
+```
+
+`magi.cmd` は `node "C:\AI\magi-vscode\dist\mcp\server.js" %*` を呼ぶだけの薄い
+ラッパーです（パス変更を1箇所に集約）。リポジトリ直下の `magi.cmd` を使う場合は
+`"command": "C:\\AI\\magi-vscode\\magi.cmd"` にします。
+
+HTTPで繋ぎたい場合（常駐させて複数プロジェクトから使う）:
+
+```jsonc
+{ "magi-http": { "url": "http://127.0.0.1:8765/mcp", "enabled": true } }
+```
+
+```powershell
+node C:\AI\magi-vscode\dist\mcp\server.js --transport http --port 8765
+```
+
+### Claude Code / Claude Desktop
+
+Claude Desktop の `claude_desktop_config.json`、または Claude Code の MCP 設定:
+
+```json
+{
+  "mcpServers": {
+    "magi": {
+      "command": "node",
+      "args": ["C:\\AI\\magi-vscode\\dist\\mcp\\server.js", "--transport", "stdio"]
+    }
+  }
+}
+```
+
+### Codex CLI / その他のMCPクライアント
+
+`codex` の MCP 設定（`~/.codex/config.toml`）:
+
+```toml
+[mcp_servers.magi]
+command = "node"
+args = ["C:\\AI\\magi-vscode\\dist\\mcp\\server.js", "--transport", "stdio"]
+```
+
+HTTPだけを話すクライアントなら、サーバーを起動してURLを渡します:
+
+```powershell
+$env:MAGI_MCP_TOKEN = "任意の長い文字列"   # 非loopbackで公開する場合のみ必須
+node C:\AI\magi-vscode\dist\mcp\server.js --transport http --host 127.0.0.1 --port 8765
+```
+
+```
+URL: http://127.0.0.1:8765/mcp
+ヘッダ: Authorization: Bearer <MAGI_MCP_TOKEN>
+```
+
+- `--host` がループバック以外なら **`MAGI_MCP_TOKEN` が無いと起動を拒否**します
+- ブラウザからのリクエスト（`Origin` 付き）と、Host がループバックでない
+  リクエストは **403** で拒否します（DNSリバインディング対策）
+- リクエスト本文は 2MB、同時実行は 4 件まで
+
+### 動作確認
+
+```powershell
+npm run mcp:smoke     # stdio + HTTP で tools/list を確認（LLM呼び出しなし・無料）
+npm run mcp:security  # HTTP認証・Host/Origin・サイズ上限の確認
+npm run mcp:live      # 実際に magi_plan を1回呼ぶ（API課金あり）
+```
+
+---
+
 ## 安全設計
 
 | 仕組み | 内容 |
 |---|---|
 | veto fail-safe | 第二席が応答不能・解析不能なら **REJECT** に倒す（fail-open防止） |
 | **JSON強制** | `response_format: {type:"json_object"}` を既定で送信（3プロバイダとも受理を実測）＋ 非JSON応答は**1回だけ自動リトライ** |
-| **JSON修復** | コードフェンス除去 → バランス走査で候補抽出 → 切り詰めJSONの閉じ補修（`repaired`フラグ付き） |
+| **JSON修復** | コードフェンス除去 → 最初の完全なトップレベルオブジェクトのみ採用 → 切り詰めは閉じ補修（`repaired`フラグ付き） |
+| **fail-closed妥当性** | 修復・抽出された応答は `ok` になり得ない。指摘があれば必ず `issues` 以上。未知のseverityは `high` 扱い。vetoは修復応答をABSTAIN/REJECTに倒す |
 | **スキーマ正規化** | `findings` の欠落・型揺れ・`overall` 欠落を補正し、未定義表示を排除 |
-| 自動圧縮 | 60,000文字超のsubjectは45,000文字予算に自動圧縮（見出し・セキュリティ関連コードを優先保持） |
+| 自動圧縮 | 60,000文字超のsubjectは45,000文字予算に自動圧縮（見出し・**SECURITY/TODO等の危険コメント**・セキュリティ関連コードを優先保持、省略は正直に明記） |
 | 空本文の失敗化 | 本文が空の応答は成功扱いにしない |
 | maxTokensクランプ | 推論モデルは128Kへ、絶対上限は1M |
 | https強制 + allowlist | `http://` は loopback のみ、未知ホストは603拒否 |

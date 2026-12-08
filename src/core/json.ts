@@ -1,134 +1,132 @@
 /**
- * Robust JSON extraction for model output.
+ * Robust JSON extraction for model output — fail-closed by design.
  *
- * Models are asked for a single JSON object, but in practice they return:
- *   - a fenced block (```json ... ```)
- *   - leading prose ("以下が結果です: { ... }")
- *   - trailing prose after the object
- *   - a truncated object (output budget exhausted mid-way)
+ * Models are asked for a single JSON object, but in practice they return
+ * fenced blocks, prose around the object, or an object cut off mid-way.
  *
- * Strategy, in order:
- *   1. strip code fences, parse the whole text
- *   2. try every balanced {...} candidate (string- and escape-aware)
- *   3. repair a truncated tail by closing open strings/objects/arrays
- *   4. give up (callers treat null as a unit failure)
+ * The critical rule: a truncated or ambiguous reply must never be presented
+ * as a clean result. Anything other than an exact, complete, top-level object
+ * is flagged so callers can treat it as untrusted (review → not "ok",
+ * veto → REJECT).
  *
- * Repair is bounded and conservative: it never invents content, only closes
- * what the model left open, and marks the object as partial so callers can
- * tell a repaired result from a complete one.
+ * Strategy:
+ *   1. strip code fences
+ *   2. if the whole text parses as a top-level object → trusted (repaired:false)
+ *   3. otherwise find the FIRST `{` and its matching `}` (arrays included in
+ *      depth tracking) and parse only that slice
+ *        - complete and equal to the remaining text → trusted
+ *        - complete but surrounded by prose       → trusted (extracted:true)
+ *   4. otherwise repair a truncated tail by closing open containers, and
+ *      flag repaired:true
+ *   5. give up (null)
  */
 
 export interface ParsedJson {
   value: Record<string, unknown>;
   /** True when the text had to be closed/repaired to parse. */
   repaired: boolean;
+  /** True when the object was lifted out of surrounding prose. */
+  extracted: boolean;
 }
 
+/** Remove a fenced code block wrapper if present (keeps inner content). */
 function stripFences(text: string): string {
   const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
   return fenced ? fenced[1]! : text;
 }
 
-/** Walk the text and yield every top-level balanced {...} candidate. */
-function balancedCandidates(text: string): string[] {
-  const out: string[] = [];
-  let i = 0;
-  while (i < text.length) {
-    const start = text.indexOf("{", i);
-    if (start === -1) break;
-    let depth = 0;
-    let inString = false;
-    let escaped = false;
-    let closed = false;
-    for (let j = start; j < text.length; j++) {
-      const ch = text[j]!;
-      if (inString) {
-        if (escaped) escaped = false;
-        else if (ch === "\\") escaped = true;
-        else if (ch === '"') inString = false;
-        continue;
-      }
-      if (ch === '"') inString = true;
-      else if (ch === "{") depth++;
-      else if (ch === "}") {
-        depth--;
-        if (depth === 0) {
-          out.push(text.slice(start, j + 1));
-          i = j + 1;
-          closed = true;
-          break;
-        }
-      }
-    }
-    if (!closed) {
-      // Unterminated object: the rest of the text belongs to this candidate.
-      i = start + 1;
-    }
-  }
-  return out;
+interface ScanResult {
+  /** Index of the matching closing brace, or -1 when unterminated. */
+  end: number;
+  /** True when a string literal was still open at the end of input. */
+  openString: boolean;
 }
 
 /**
- * Closes an unterminated JSON object. Removes a dangling key/value fragment
- * (e.g. `"detail": "cut off he`) before closing so the result stays valid.
+ * Scans from `start` (which must be `{`) and tracks both `{}` and `[]` so a
+ * node inside an array is never mistaken for the outer envelope.
  */
-function repairTruncated(text: string): string | null {
-  const start = text.indexOf("{");
-  if (start === -1) return null;
-  let body = text.slice(start);
-
-  // Drop an unterminated string tail: everything after the last unescaped quote.
+function scanObject(text: string, start: number): ScanResult {
+  let depth = 0;
   let inString = false;
   let escaped = false;
-  let lastStringStart = -1;
-  const stack: string[] = [];
-  for (let i = 0; i < body.length; i++) {
-    const ch = body[i]!;
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i]!;
     if (inString) {
       if (escaped) escaped = false;
       else if (ch === "\\") escaped = true;
       else if (ch === '"') inString = false;
       continue;
     }
-    if (ch === '"') {
-      inString = true;
-      lastStringStart = i;
-    } else if (ch === "{" || ch === "[") {
-      stack.push(ch);
-    } else if (ch === "}" || ch === "]") {
-      stack.pop();
+    if (ch === '"') inString = true;
+    else if (ch === "{" || ch === "[") depth++;
+    else if (ch === "}" || ch === "]") {
+      depth--;
+      if (depth === 0) {
+        return { end: i, openString: false };
+      }
+      if (depth < 0) {
+        // Unbalanced closer before the object finished: treat as unterminated.
+        return { end: -1, openString: false };
+      }
     }
   }
+  return { end: -1, openString: inString };
+}
 
-  if (inString) {
-    // Cut at the last complete value separator before the open string.
-    const cut = Math.max(body.lastIndexOf(",", lastStringStart), body.lastIndexOf("{", lastStringStart));
-    body = cut > 0 ? body.slice(0, cut) : body.slice(0, start + 1);
-    stack.length = 0;
-    for (const ch of body) {
-      if (ch === "{") stack.push("{");
-      else if (ch === "[") stack.push("[");
-      else if (ch === "}") stack.pop();
-      else if (ch === "]") stack.pop();
-    }
+/** Closes open containers after trimming an incomplete trailing token. */
+function repairFrom(text: string, start: number, openString: boolean): string | null {
+  let body = text.slice(start);
+
+  if (openString) {
+    // Cut back to the last completed member separator.
+    const lastComma = body.lastIndexOf(",");
+    const lastOpen = Math.max(body.lastIndexOf("{"), body.lastIndexOf("["));
+    const cut = Math.max(lastComma, lastOpen);
+    body = cut > 0 ? body.slice(0, cut) : "{";
   }
 
-  // Trim a trailing comma and close the open containers.
-  body = body.replace(/,\s*$/, "");
-  const closers = stack
-    .reverse()
-    .map((ch) => (ch === "{" ? "}" : "]"))
-    .join("");
-  const candidate = body + closers;
+  // Recompute containers on the (possibly cut) body.
+  const stack: string[] = [];
+  let inString = false;
+  let escaped = false;
+  for (const ch of body) {
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === "{" || ch === "[") stack.push(ch);
+    else if (ch === "}" || ch === "]") stack.pop();
+  }
+
+  let candidate = body;
+  // A dangling `"key":` or trailing comma cannot be closed into valid JSON.
+  candidate = candidate.replace(/,\s*$/, "").replace(/:\s*$/, ':"…"');
+  if (/([{,]\s*"[^"]*")\s*$/.test(candidate)) {
+    // e.g. `{"a":1,"b"` → drop the incomplete key.
+    candidate = candidate.replace(/([{,]\s*"[^"]*")\s*$/, "");
+  }
+  candidate = candidate.replace(/,\s*$/, "");
+  candidate = candidate + stack.reverse().map((c) => (c === "{" ? "}" : "]")).join("");
+
   try {
     const parsed = JSON.parse(candidate);
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
       return candidate;
     }
-    return null;
   } catch {
-    return null;
+    // Fall through to null.
   }
+  return null;
+}
+
+function asObject(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
 }
 
 export function parseModelJson(text: string): ParsedJson | null {
@@ -137,41 +135,54 @@ export function parseModelJson(text: string): ParsedJson | null {
   }
   const cleaned = stripFences(text).trim();
 
-  // 1. whole text is the object
+  // 1. The whole reply is the object.
   try {
-    const parsed = JSON.parse(cleaned);
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      return { value: parsed as Record<string, unknown>, repaired: false };
+    const direct = asObject(JSON.parse(cleaned));
+    if (direct) {
+      return { value: direct, repaired: false, extracted: false };
     }
   } catch {
-    // fall through
+    // Not a bare object; continue.
   }
 
-  // 2. balanced candidates (last one wins: models often restate the answer)
-  const candidates = balancedCandidates(cleaned);
-  for (const candidate of candidates.reverse()) {
-    try {
-      const parsed = JSON.parse(candidate);
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        return { value: parsed as Record<string, unknown>, repaired: false };
-      }
-    } catch {
-      // try the next candidate
+  const start = cleaned.indexOf("{");
+  if (start === -1) {
+    return null;
+  }
+
+  // 2. First top-level object, arrays included in depth tracking.
+  const scanned = scanObject(cleaned, start);
+  if (scanned.end !== -1) {
+    const slice = cleaned.slice(start, scanned.end + 1);
+    const parsed = asObject(safeParse(slice));
+    if (parsed) {
+      const extracted = start > 0 || scanned.end < cleaned.length - 1;
+      return { value: parsed, repaired: false, extracted };
     }
   }
 
-  // 3. repair a truncated tail
-  const repaired = repairTruncated(cleaned);
+  // 3. Repair a truncated tail; callers must treat this as untrusted.
+  const repaired = repairFrom(cleaned, start, scanned.end === -1 && scanned.openString);
   if (repaired) {
-    const parsed = JSON.parse(repaired);
-    return { value: parsed as Record<string, unknown>, repaired: true };
+    const parsed = asObject(safeParse(repaired));
+    if (parsed) {
+      return { value: parsed, repaired: true, extracted: true };
+    }
   }
   return null;
 }
 
+function safeParse(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Backwards-compatible helper: returns the object or null. Prefer
- * `parseModelJson` when the caller wants to know about repair.
+ * Backwards-compatible helper: returns the object or null.
+ * Prefer `parseModelJson` when the caller needs the trust flags.
  */
 export function extractFirstJsonObject(text: string): Record<string, unknown> | null {
   return parseModelJson(text)?.value ?? null;

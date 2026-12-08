@@ -28,6 +28,17 @@ const COMMENT_LINE = /^\s*(\/\/|\/\*|\*|\*\/|#(?!include)|<!--|--\s)/;
 const HEADING = /^\s*#{1,4}\s/;
 const FILE_MARKER = /^\s*(```|\/\/ =|##\s|###\s)/;
 
+/**
+ * Comments that carry risk information must survive compression: dropping
+ * "// SECURITY: do not trust this input" would hide exactly what a reviewer
+ * needs to see.
+ */
+const IMPORTANT_COMMENT =
+  /\b(TODO|FIXME|HACK|XXX|SECURITY|INSECURE|DANGER|WARNING|WARN|CAUTION|UNSAFE|DEPRECATED|BYPASS|TRUST|SANITI[ZS]E|ESCAPE|INJECTION|RACE|LEAK)\b/i;
+
+/** A line that looks like executable code rather than prose. */
+const CODE_LIKE = /[;{}=()[\]]|=>|\b(const|let|var|function|class|import|export|return|throw|await|async)\b/;
+
 export function compressSubject(subject: string, options: CompressOptions = {}): string {
   const maxChars = options.maxChars ?? DEFAULT_SUBJECT_BUDGET;
   if (subject.length <= maxChars) {
@@ -35,8 +46,11 @@ export function compressSubject(subject: string, options: CompressOptions = {}):
   }
 
   const lines = subject.split(/\r?\n/);
+  let codeLinesDropped = 0;
   const score = (line: string): number => {
     if (FILE_MARKER.test(line) || HEADING.test(line)) return 100;
+    // Risk-carrying comments always survive.
+    if (IMPORTANT_COMMENT.test(line)) return 100;
     if (COMMENT_LINE.test(line)) return 0;
     if (line.trim() === "") return 0;
     // Code signals that matter to a reviewer.
@@ -80,16 +94,25 @@ export function compressSubject(subject: string, options: CompressOptions = {}):
     if (keep.has(i)) {
       flushGap(i);
       out.push(lines[i]!);
-    } else if (gapStart === null) {
-      gapStart = i;
+    } else {
+      const line = lines[i]!;
+      if (line.trim() !== "" && !COMMENT_LINE.test(line) && CODE_LIKE.test(line)) {
+        codeLinesDropped++;
+      }
+      if (gapStart === null) {
+        gapStart = i;
+      }
     }
   }
   flushGap(lines.length);
 
   const compressed = out.join("\n");
-  return (
-    compressed +
+  // The footer must describe what actually happened: code lines can be
+  // dropped too, so say so instead of claiming only comments were removed.
+  const footnote =
     `\n\n※ 元の ${subject.length} 文字から自動圧縮しました（上限 ${maxChars} 文字）。` +
-    `省略された行はコメント・空行・低密度の行です。`
-  );
+    (codeLinesDropped > 0
+      ? `コメント行・空行のほか、密度の低いコード行 ${codeLinesDropped} 行も省略しています。`
+      : "コメント行と空行を省略しました。");
+  return compressed + footnote;
 }

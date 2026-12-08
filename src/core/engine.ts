@@ -55,11 +55,11 @@ async function callUnitJson(
   userMessage: string,
   timeoutMs: number,
   allowedHosts: string[],
-): Promise<{ json: Record<string, unknown> | null; repaired: boolean; raw: string }> {
+): Promise<{ json: Record<string, unknown> | null; repaired: boolean; extracted: boolean; raw: string }> {
   const first = await callUnit(unit, config, systemExtra, userMessage, timeoutMs, allowedHosts);
   const parsed = parseModelJson(first);
   if (parsed) {
-    return { json: parsed.value, repaired: parsed.repaired, raw: first };
+    return { json: parsed.value, repaired: parsed.repaired, extracted: parsed.extracted, raw: first };
   }
   const retryInstruction =
     "\n\n前回の応答はJSONとして解釈できなかった。今回はJSONオブジェクトを1つだけ、説明も記号の装飾もなしで出力すること。";
@@ -72,7 +72,12 @@ async function callUnitJson(
     allowedHosts,
   );
   const retried = parseModelJson(second);
-  return { json: retried?.value ?? null, repaired: retried?.repaired ?? false, raw: second };
+  return {
+    json: retried?.value ?? null,
+    repaired: retried?.repaired ?? false,
+    extracted: retried?.extracted ?? false,
+    raw: second,
+  };
 }
 
 async function callUnit(
@@ -269,7 +274,14 @@ export async function magiReview(
         result: { findings: [], overall: "ok", error: "(応答を解析できず: JSON以外)" },
       };
     }
-    return { unit, model, result: normalizeReviewResult(run.value.json) };
+    return {
+      unit,
+      model,
+      result: normalizeReviewResult(run.value.json, "ok", {
+        repaired: run.value.repaired,
+        extracted: run.value.extracted,
+      }),
+    };
   });
 
   const aggregate = aggregateReview(units);
@@ -324,7 +336,12 @@ export async function magiVeto(
 
 function normalizeUnitVote(
   unit: UnitId,
-  run: PromiseSettledResult<{ json: Record<string, unknown> | null; raw: string }>,
+  run: PromiseSettledResult<{
+    json: Record<string, unknown> | null;
+    repaired: boolean;
+    extracted: boolean;
+    raw: string;
+  }>,
 ): UnitVote {
   const failSafe = unit === "BALTHASAR";
 
@@ -333,6 +350,15 @@ function normalizeUnitVote(
     return failSafe
       ? { vote: "REJECT", reason: `fail-safe否決（呼び出しに失敗）: ${message}` }
       : { vote: "ABSTAIN", reason: `(呼び出しに失敗: ${message})` };
+  }
+
+  // A repaired or partial reply is not trustworthy enough to cast a vote:
+  // a flipped APPROVE on a truncated `"vote":"APPROVE` would fail open.
+  if (run.value.repaired) {
+    const snippet = run.value.raw.trim().slice(0, 80);
+    return failSafe
+      ? { vote: "REJECT", reason: `fail-safe否決（応答が不完全）: ${snippet}` }
+      : { vote: "ABSTAIN", reason: "(応答が不完全)" };
   }
 
   const raw = run.value.json?.vote;
