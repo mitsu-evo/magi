@@ -1681,6 +1681,21 @@ async function killMagiServer(port: number, serverPath: string): Promise<{ kille
         "the listener on this port does not match the recorded server (PID + command line); refusing to kill",
     };
   }
+  // Without a recorded PID the match rests on the command line alone: put a
+  // human in the loop instead of killing on that single weak signal.
+  if (recordedPid === undefined) {
+    const target = targets[0]!;
+    const pid = Number(target.slice(0, target.indexOf("|")));
+    const commandLine = target.slice(target.indexOf("|") + 1);
+    const confirm = await vscode.window.showWarningMessage(
+      `MAGI: ポート ${port} で MAGI サーバーと思われるプロセスを見つけました (PID ${pid})。\n${commandLine}\n停止しますか？`,
+      { modal: true },
+      "停止する",
+    );
+    if (confirm !== "停止する") {
+      return { killed: false, reason: "user declined" };
+    }
+  }
   for (const target of targets) {
     const pid = Number(target.slice(0, target.indexOf("|")));
     if (Number.isFinite(pid) && pid > 0) {
