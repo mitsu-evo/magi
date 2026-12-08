@@ -7,7 +7,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/endre/magi.git",
+    "url": "https://github.com/mitsu-evo/magi.git",
     "directory": "extension"
   },
   "keywords": ["magi", "llm", "review", "multi-agent", "code-review"],
