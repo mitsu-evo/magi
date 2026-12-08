@@ -214,6 +214,26 @@ Header: Authorization: Bearer <MAGI_MCP_TOKEN>
 OpenCodeの設定ファイル変更はライブ反映です。新しいサーバーが現れない場合は
 `/reload` を実行します。
 
+### 3.2.1 stdio ↔ http のワンボタン切替
+
+**VS Code** — ステータスバー `📢 MAGI` のメニュー、またはコマンドパレットから:
+
+| コマンド | 動作 |
+|---|---|
+| `MAGI: MCPトランスポートを切替` | `magi.mcp.transport` を切替（stdio ↔ http）。httpならサーバー起動を提案、stdioへ戻すなら停止を提案 |
+| `MAGI: MCP HTTPサーバーを起動 / 停止` | `node dist/mcp/server.js --transport http` を子プロセスとして管理。稼働中はステータスバーが `📡 MAGI http` に変わる |
+| `MAGI: MCP設定スニペットをコピー` | 貼り付け先を選択（OpenCode / Claude Desktop / Claude Code / Codex / HTTP URL）— 現在のトランスポートに応じた設定をクリップボードへコピー。設置先のJSONにそのまま貼り付け可能 |
+
+関連設定: `magi.mcp.transport`、`magi.mcp.host`、`magi.mcp.port`、
+`magi.mcp.serverPath`（既定は `<repo>/dist/mcp/server.js`）。
+
+**OpenCode** — `/magi-transport stdio|http`（`integrations/opencode/commands/` 同梱）:
+`opencode.jsonc` 内の `magi`（stdio）と `magi-http`（http）の `disabled` を入れ替え、
+`/reload` の実行を案内します。内蔵の `/mcps` パネルで接続/切断する方法もあります。
+
+スニペットはどのハーネスからでも
+`magi_config {action:"snippet", key:"<target>", value:"<transport>"}` で取得できます。
+
 ### 3.3 使いどころ
 
 | 作業 | コストに見合うか |

@@ -1,9 +1,12 @@
 import * as fs from "node:fs/promises";
+import * as fsSync from "node:fs";
 import * as path from "node:path";
+import { spawn } from "node:child_process";
 import * as vscode from "vscode";
 import { defaultEnvFile } from "../../src/core/config.js";
 import { DEFAULT_TIMEOUT_MS } from "../../src/core/engine.js";
 import { loadEnvFileInto } from "../../src/core/envfile.js";
+import { SNIPPET_TARGETS, mcpSnippet } from "../../src/core/snippets.js";
 import { UNITS } from "../../src/core/types.js";
 import type { UnitConfig, UnitId } from "../../src/core/types.js";
 import {
@@ -24,8 +27,10 @@ const UNIT_LABEL: Record<UnitId, string> = {
 let secretStorage: vscode.SecretStorage | undefined;
 let outputChannel: vscode.OutputChannel | undefined;
 let globalState: vscode.Memento | undefined;
+let extensionContext: vscode.ExtensionContext | undefined;
 
 export function activate(context: vscode.ExtensionContext): void {
+  extensionContext = context;
   secretStorage = context.secrets;
   globalState = context.globalState;
   const channel = vscode.window.createOutputChannel("MAGI");
@@ -54,6 +59,10 @@ export function activate(context: vscode.ExtensionContext): void {
   register("magi.importEnvFile", () => runImportEnvFile(channel));
   register("magi.openHistory", () => runOpenHistory());
   register("magi.showOutput", async () => channel.show());
+  register("magi.mcp.toggleTransport", () => runToggleTransport());
+  register("magi.mcp.startServer", () => runStartServer());
+  register("magi.mcp.stopServer", async () => runStopServer());
+  register("magi.mcp.copyConfig", () => runCopyConfig());
 
   // Status bar entry point (click -> command menu). Not in the palette.
   const statusItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
@@ -61,7 +70,9 @@ export function activate(context: vscode.ExtensionContext): void {
   statusItem.tooltip = "MAGI System — 相談 / 立案 / 審査 / 否決 (クリックでメニュー)";
   statusItem.command = "magi.menu";
   statusItem.show();
+  mcpStatusItem = statusItem;
   context.subscriptions.push(statusItem);
+  updateMcpStatus();
   context.subscriptions.push(
     vscode.commands.registerCommand("magi.menu", async () => {
       const choice = await vscode.window.showQuickPick(
@@ -72,10 +83,15 @@ export function activate(context: vscode.ExtensionContext): void {
           { label: "$(shield) 否決チェック (veto)", command: "magi.veto" },
           { label: "$(history) 履歴を開く", command: "magi.openHistory" },
           { label: "$(gear) APIキーを設定", command: "magi.setApiKey" },
+          { separator: true, label: "MCPサーバー" },
+          { label: "$(arrow-left-right) トランスポートを切替 (stdio ↔ http)", command: "magi.mcp.toggleTransport" },
+          { label: "$(play) MCP HTTPサーバーを起動", command: "magi.mcp.startServer" },
+          { label: "$(debug-stop) MCP HTTPサーバーを停止", command: "magi.mcp.stopServer" },
+          { label: "$(clippy) MCP設定スニペットをコピー", command: "magi.mcp.copyConfig" },
         ],
         { placeHolder: "MAGIコマンドを選択" },
       );
-      if (choice) {
+      if (choice && !("separator" in choice)) {
         await vscode.commands.executeCommand(choice.command);
       }
     }),
@@ -83,9 +99,14 @@ export function activate(context: vscode.ExtensionContext): void {
 }
 
 export function deactivate(): void {
+  if (mcpProcess) {
+    mcpProcess.child.kill();
+    mcpProcess = undefined;
+  }
   secretStorage = undefined;
   outputChannel = undefined;
   globalState = undefined;
+  extensionContext = undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -464,5 +485,178 @@ async function runImportEnvFile(channel: vscode.OutputChannel): Promise<void> {
   }
   await vscode.window.showInformationMessage(
     `MAGI: ${choice.length} ユニットのAPIキーをSecretStorageに取り込みました（元ファイルは変更していません）。`,
+  );
+}
+
+// ---------------------------------------------------------------------------
+// MCP server controls (transport switch / http server / config snippets)
+// ---------------------------------------------------------------------------
+
+interface McpServerProcess {
+  child: import("node:child_process").ChildProcess;
+  url: string;
+}
+
+let mcpProcess: McpServerProcess | undefined;
+let mcpStatusItem: vscode.StatusBarItem | undefined;
+
+function mcpServerPath(): string {
+  const configured = settings().get<string>("mcp.serverPath");
+  if (configured && configured.trim()) {
+    return configured.trim();
+  }
+  // Repo checkout layout: <repo>/extension → <repo>/dist/mcp/server.js
+  return path.join(extensionContext?.extensionPath ?? ".", "..", "dist", "mcp", "server.js");
+}
+
+function mcpTransport(): "stdio" | "http" {
+  return settings().get<"stdio" | "http">("mcp.transport") ?? "stdio";
+}
+
+function mcpUrl(): string {
+  const host = settings().get<string>("mcp.host") || "127.0.0.1";
+  const port = settings().get<number>("mcp.port") ?? 8765;
+  return `http://${host}:${port}/mcp`;
+}
+
+function updateMcpStatus(): void {
+  if (!mcpStatusItem) {
+    return;
+  }
+  const transport = mcpTransport();
+  if (mcpProcess) {
+    mcpStatusItem.text = "$(broadcast) MAGI http";
+    mcpStatusItem.tooltip = `MCP HTTPサーバー稼働中 (${mcpProcess.url}) — クリックでメニュー`;
+  } else {
+    mcpStatusItem.text = "$(megaphone) MAGI";
+    mcpStatusItem.tooltip = `MAGI — トランスポート: ${transport}（クリックでメニュー）`;
+  }
+}
+
+async function runToggleTransport(): Promise<void> {
+  const current = mcpTransport();
+  const next = current === "stdio" ? "http" : "stdio";
+  const confirm = await vscode.window.showQuickPick(
+    [
+      {
+        label: `${next} に切り替える`,
+        detail:
+          next === "http"
+            ? "HTTPは常駐型。複数クライアントから接続できる。設定スニペットをクライアント側に貼る必要がある"
+            : "stdioはクライアントが自動起動する。常駐しない",
+      },
+      { label: "キャンセル" },
+    ],
+    { placeHolder: `現在: ${current} → 切り替え先を選択` },
+  );
+  if (!confirm || !confirm.label.startsWith(next)) {
+    return;
+  }
+  await settings().update("mcp.transport", next, vscode.ConfigurationTarget.Global);
+  outputChannel?.appendLine(`[mcp] transport -> ${next}`);
+  updateMcpStatus();
+
+  if (next === "http" && !mcpProcess) {
+    const start = await vscode.window.showInformationMessage(
+      "MAGI: httpモードに切り替えました。HTTPサーバーを今すぐ起動しますか？",
+      "起動する",
+      "後で",
+    );
+    if (start === "起動する") {
+      await runStartServer();
+    }
+  }
+  if (next === "stdio" && mcpProcess) {
+    const stop = await vscode.window.showInformationMessage(
+      "MAGI: stdioモードに切り替えました。稼働中のHTTPサーバーを停止しますか？",
+      "停止する",
+      "そのまま",
+    );
+    if (stop === "停止する") {
+      runStopServer();
+    }
+  }
+}
+
+async function runStartServer(): Promise<void> {
+  if (mcpProcess) {
+    await vscode.window.showInformationMessage(`MAGI: 既に起動しています (${mcpProcess.url})`);
+    return;
+  }
+  const serverPath = mcpServerPath();
+  if (!fsSync.existsSync(serverPath)) {
+    throw new Error(
+      `server.js が見つかりません: ${serverPath}。npm run build を実行するか、magi.mcp.serverPath を設定してください。`,
+    );
+  }
+  const host = settings().get<string>("mcp.host") || "127.0.0.1";
+  const port = settings().get<number>("mcp.port") ?? 8765;
+  const url = mcpUrl();
+  const child = spawn(process.execPath, [serverPath, "--transport", "http", "--host", host, "--port", String(port)], {
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  child.stderr?.on("data", (chunk: Buffer) => {
+    outputChannel?.appendLine(`[mcp-server] ${String(chunk).trim()}`);
+  });
+  const exited = new Promise<void>((resolve) => {
+    child.once("exit", (code) => {
+      outputChannel?.appendLine(`[mcp-server] exited (code=${code})`);
+      if (mcpProcess?.child === child) {
+        mcpProcess = undefined;
+        updateMcpStatus();
+      }
+      resolve();
+    });
+  });
+  void exited;
+  mcpProcess = { child, url };
+  updateMcpStatus();
+  outputChannel?.appendLine(`[mcp] started ${url}`);
+
+  const copy = await vscode.window.showInformationMessage(
+    `MAGI: MCP HTTPサーバーを起動しました (${url})`,
+    "URLをコピー",
+    "閉じる",
+  );
+  if (copy === "URLをコピー") {
+    await vscode.env.clipboard.writeText(url);
+  }
+}
+
+function runStopServer(): void {
+  if (!mcpProcess) {
+    vscode.window.showInformationMessage("MAGI: MCP HTTPサーバーは起動していません。");
+    return;
+  }
+  mcpProcess.child.kill();
+  mcpProcess = undefined;
+  updateMcpStatus();
+  outputChannel?.appendLine("[mcp] stopped");
+  vscode.window.showInformationMessage("MAGI: MCP HTTPサーバーを停止しました。");
+}
+
+async function runCopyConfig(): Promise<void> {
+  const transport = mcpTransport();
+  const serverPath = mcpServerPath();
+  const choice = await vscode.window.showQuickPick(
+    SNIPPET_TARGETS.map((target) => ({
+      label: target.label,
+      target: target.id,
+      snippetText: mcpSnippet(target.id, {
+        transport,
+        serverPath,
+        host: settings().get<string>("mcp.host") || "127.0.0.1",
+        port: settings().get<number>("mcp.port") ?? 8765,
+      }),
+    })),
+    { placeHolder: `設定スニペットの貼り付け先を選択（現在のトランスポート: ${transport}）` },
+  );
+  if (!choice) {
+    return;
+  }
+  await vscode.env.clipboard.writeText(choice.snippetText);
+  outputChannel?.appendLine(`[mcp] snippet copied: ${choice.target} (${transport})`);
+  await vscode.window.showInformationMessage(
+    `MAGI: ${transport} 用の設定をクリップボードにコピーしました（${choice.label}）。設置先のJSONに貼り付けてください。`,
   );
 }

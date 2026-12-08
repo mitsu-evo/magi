@@ -16,6 +16,10 @@ import type { UnitConfig, UnitId } from "../core/types.js";
 import { magiConsult, magiPlan, magiReview, magiVeto } from "../core/engine.js";
 import { compressSubject } from "../core/compress.js";
 import { defaultEnvFile, updateEnvFileKeys } from "../core/config.js";
+import { SNIPPET_TARGETS, httpUrl, mcpSnippet } from "../core/snippets.js";
+import type { SnippetTarget } from "../core/snippets.js";
+import * as nodePath from "node:path";
+import { fileURLToPath } from "node:url";
 
 export const SERVER_NAME = "magi";
 export const SERVER_VERSION = "1.0.0";
@@ -234,15 +238,25 @@ function registerConfigTool(server: McpServer, options: ToolServerOptions): void
       title: "MAGI config (show / set / reload)",
       description:
         "MAGIの実効設定を表示・変更する。APIキーはここでは扱わない（.env.local を直接編集するか、" +
-        "VS Code拡張のSecretStorage取り込みを使う）。set の後は自動でリロードされる。",
+        "VS Code拡張のSecretStorage取り込みを使う）。set の後は自動でリロードされる。" +
+        "snippet では OpenCode/Claude/Codex 等へ貼り付ける導入用設定を生成する。",
       inputSchema: {
-        action: z.enum(["show", "set", "reload"]).describe("show=表示 / set=変更 / reload=再読み込み"),
+        action: z
+          .enum(["show", "set", "reload", "snippet"])
+          .describe("show=表示 / set=変更 / reload=再読み込み / snippet=導入用設定の生成"),
         key: z
           .string()
           .max(64)
           .optional()
-          .describe('set用。例: "MELCHIOR_MODEL", "BALTHASAR_JSON_MODE", "CASPER_MAX_TOKENS"'),
-        value: z.string().max(2000).optional().describe("set用の新しい値。"),
+          .describe(
+            'set用: 例 "MELCHIOR_MODEL", "BALTHASAR_JSON_MODE", "CASPER_MAX_TOKENS"。' +
+              'snippet用: 貼り付け先 (opencode | claude-desktop | claude-code | codex | http-url)',
+          ),
+        value: z
+          .string()
+          .max(2000)
+          .optional()
+          .describe("set用の新しい値。snippet用: トランスポート (stdio | http)。"),
       },
     },
     async ({ action, key, value }) => {
@@ -291,6 +305,34 @@ function registerConfigTool(server: McpServer, options: ToolServerOptions): void
             changed,
             note: "設定ファイルを更新し、サーバーのキャッシュを再読み込みしました。",
             ...describeConfig(configs),
+          });
+        }
+
+        if (action === "snippet") {
+          // The server knows its own real path, so stdio snippets are
+          // copy-pasteable without the user filling anything in.
+          const serverPath = nodePath.join(
+            nodePath.dirname(fileURLToPath(import.meta.url)),
+            "server.js",
+          );
+          const target = (key ?? "").toLowerCase() as SnippetTarget;
+          const transport = (value ?? "").toLowerCase() === "http" ? "http" : "stdio";
+          if (!SNIPPET_TARGETS.some((t) => t.id === target)) {
+            return errorResult(
+              new Error(
+                `unknown target "${key ?? ""}". Allowed: ${SNIPPET_TARGETS.map((t) => t.id).join(", ")}.`,
+              ),
+            );
+          }
+          const snippetText = mcpSnippet(target, { transport, serverPath, host: "127.0.0.1", port: 8765 });
+          return textResult({
+            target,
+            transport,
+            snippet: snippetText,
+            hint:
+              transport === "http"
+                ? "常駐サーバーを先に起動してください: node <repo>/dist/mcp/server.js --transport http --port 8765"
+                : "クライアントが起動時にstdioサーバーを立ち上げます。常駐は不要です。",
           });
         }
 

@@ -59,6 +59,26 @@
         "command": "magi.showOutput",
         "title": "MAGI: 出力ログを表示",
         "category": "MAGI"
+      },
+      {
+        "command": "magi.mcp.toggleTransport",
+        "title": "MAGI: MCPトランスポートを切替 (stdio ↔ http)",
+        "category": "MAGI"
+      },
+      {
+        "command": "magi.mcp.startServer",
+        "title": "MAGI: MCP HTTPサーバーを起動",
+        "category": "MAGI"
+      },
+      {
+        "command": "magi.mcp.stopServer",
+        "title": "MAGI: MCP HTTPサーバーを停止",
+        "category": "MAGI"
+      },
+      {
+        "command": "magi.mcp.copyConfig",
+        "title": "MAGI: MCP設定スニペットをコピー",
+        "category": "MAGI"
       }
     ],
     "keybindings": [
@@ -140,6 +160,29 @@
           "enum": ["low", "medium", "high"],
           "default": "low",
           "description": "審査レポートに表示する最低severity（それより低い指摘を非表示にする）"
+        },
+        "magi.mcp.host": {
+          "type": "string",
+          "default": "127.0.0.1",
+          "description": "MCP HTTPサーバーのバインドホスト（ループバック以外はMAGI_MCP_TOKEN必須）"
+        },
+        "magi.mcp.port": {
+          "type": "number",
+          "default": 8765,
+          "minimum": 1,
+          "maximum": 65535,
+          "description": "MCP HTTPサーバーのポート"
+        },
+        "magi.mcp.transport": {
+          "type": "string",
+          "enum": ["stdio", "http"],
+          "default": "stdio",
+          "description": "設定スニペット生成とサーバー起動に使うトランスポート"
+        },
+        "magi.mcp.serverPath": {
+          "type": "string",
+          "default": "",
+          "description": "dist/mcp/server.js の絶対パス。空欄なら拡張フォルダの隣（../dist/mcp/server.js）を使う"
         },
         "magi.melchior.baseUrl": {
           "type": "string",

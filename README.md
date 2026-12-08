@@ -133,10 +133,16 @@ drop the whole `mcp` section:
 ```
 
 Slash commands (`/magi-plan`, `/magi-review`, `/magi-consult`, `/magi-veto`,
-`/magi-config`, `/magi-doctor`) ship in
+`/magi-config`, `/magi-doctor`, `/magi-transport`) ship in
 [`integrations/opencode/commands/`](integrations/opencode/commands) — copy the
 `magi` folder into `~/.config/opencode/commands/`. Config changes are picked up
 live; run `/reload` if needed.
+
+**Switching transports from the OpenCode UI**: register both entries (`magi`
+stdio as shown, and `magi-http` remote with `"disabled": true`), then run
+`/magi-transport stdio|http` — the agent flips the `disabled` flags in
+`opencode.jsonc` and you run `/reload`. Alternatively toggle connection state
+from the built-in `/mcps` panel.
 
 For a shared HTTP instance instead:
 
@@ -207,12 +213,34 @@ declared).
 
 - "MAGIの設定を見せて" → `magi_config {action:"show"}`
 - "MELCHIORのモデルをXに変えて" → `magi_config {action:"set", key:"MELCHIOR_MODEL", value:"X"}`
+- "OpenCode用の設定を出して" → `magi_config {action:"snippet", key:"opencode", value:"stdio"}`
 
 Rules: only non-secret keys are settable (`<UNIT>_MODEL`, `<UNIT>_BASE_URL`,
 `<UNIT>_MAX_TOKENS`, `<UNIT>_JSON_MODE`, `MAGI_ENV_FILE`), changes are written
 to `.env.local` (comments preserved) and applied immediately. API keys are
 **never** accepted through model context — edit `.env.local` or use the VS
 Code extension's SecretStorage import.
+
+### 3.2.1 Switching stdio ↔ http with one button
+
+**VS Code** — status bar `📢 MAGI` → menu, or the palette:
+
+| Command | What it does |
+|---|---|
+| `MAGI: MCPトランスポートを切替` | Flips `magi.mcp.transport` (stdio ↔ http); offers to start/stop the HTTP server accordingly |
+| `MAGI: MCP HTTPサーバーを起動 / 停止` | Runs `node dist/mcp/server.js --transport http` as a managed child process; the status bar shows `📡 MAGI http` while it runs |
+| `MAGI: MCP設定スニペットをコピー` | Pick a destination (OpenCode / Claude Desktop / Claude Code / Codex / HTTP URL) — the matching config snippet for the current transport is copied to the clipboard, ready to paste into the target JSON |
+
+Related settings: `magi.mcp.transport`, `magi.mcp.host`, `magi.mcp.port`,
+`magi.mcp.serverPath` (defaults to `<repo>/dist/mcp/server.js`).
+
+**OpenCode** — `/magi-transport stdio|http` (ships in
+`integrations/opencode/commands/`): flips the `disabled` flags between the
+`magi` (stdio) and `magi-http` (http) entries in `opencode.jsonc`, then asks
+you to run `/reload`. Or use the built-in `/mcps` panel to connect/disconnect.
+
+Snippets are also available from any harness via
+`magi_config {action:"snippet", key:"<target>", value:"<transport>"}`.
 
 ### 3.3 When to use it
 
