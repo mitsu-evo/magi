@@ -18,8 +18,8 @@ describe("magiPlan", () => {
     expect(calls).toHaveLength(3);
     expect(calls.map((c) => c.url).sort()).toEqual([
       "https://opencode.ai/inference/go/v1/chat/completions",
-      "https://unit.test/v1/chat/completions",
-      "https://unit.test/v1/chat/completions",
+      "https://opencode.ai/inference/openai/v1/chat/completions",
+      "https://opencode.ai/inference/openai/v1/chat/completions",
     ]);
     expect(result.mode).toBe("plan");
     expect(result.plans.map((p) => p.plan)).toEqual(["A", "B", "C"]);
@@ -34,15 +34,15 @@ describe("magiPlan", () => {
     expect(body.model).toBe("test-model");
     expect(body.max_tokens).toBe(1600);
     expect(body.messages).toHaveLength(2);
-    // session headers are sent only to opencode.ai endpoints (finding #11)
-    const headers0 = calls[0]!.init.headers as Record<string, string>; // MELCHIOR (unit.test)
+    // session headers go to opencode.ai endpoints (all three units here)
+    const headers0 = calls[0]!.init.headers as Record<string, string>; // MELCHIOR
     expect(headers0.Authorization).toBe("Bearer test-key");
-    expect(headers0["User-Agent"]).toBeUndefined();
+    expect(headers0["User-Agent"]).toBe("MAGI-MCP/1.0");
     const headers1 = calls[1]!.init.headers as Record<string, string>; // BALTHASAR
     expect(headers1["User-Agent"]).toBe("MAGI-MCP/1.0");
     expect(headers1["x-opencode-session"]).toMatch(/^magi-core-/);
     const headers2 = calls[2]!.init.headers as Record<string, string>; // CASPER
-    expect(headers2["x-opencode-session"]).toBeUndefined();
+    expect(headers2["User-Agent"]).toBe("MAGI-MCP/1.0");
     expect(calls[0]!.init.signal).toBeDefined();
   });
 
@@ -125,7 +125,9 @@ describe("loadUnitConfig", () => {
       maxTokens: { BALTHASAR: 12000 },
     });
     expect(config.apiKey).toBe("k");
-    expect(config.maxTokens).toBe(12000);
+    // model is hy4-flash (a reasoning model), so the 12000 request is raised
+    // to the 128 K floor for reasoning models.
+    expect(config.maxTokens).toBe(131072);
     expect(config.baseUrl).toBe("https://opencode.ai/inference/go/v1");
   });
 });

@@ -44,7 +44,7 @@ describe("MCP tool registration", () => {
     const result = await client.callTool({ name: "magi_plan", arguments: { topic: "x" } });
     expect(result.isError).toBe(true);
     const text = result.content?.[0]?.type === "text" ? result.content[0].text : "";
-    expect(text).toContain("API key is not configured");
+    expect(text).toContain("config_error");
 
     await client.close();
   });

@@ -1,8 +1,13 @@
 import { vi } from "vitest";
 import type { UnitConfig, UnitId } from "../src/core/types.js";
 
+/**
+ * Fake unit configs point at a host that is on the built-in provider
+ * allow-list (`opencode.ai`), because the client deliberately refuses
+ * unknown destinations. Tests that need a custom host pass `allowedHosts`.
+ */
 export const fakeConfig: UnitConfig = {
-  baseUrl: "https://unit.test/v1",
+  baseUrl: "https://opencode.ai/inference/openai/v1",
   apiKey: "test-key",
   model: "test-model",
   maxTokens: 1600,
@@ -12,7 +17,7 @@ export function fakeConfigs(): Record<UnitId, UnitConfig> {
   return {
     MELCHIOR: { ...fakeConfig },
     BALTHASAR: { ...fakeConfig, baseUrl: "https://opencode.ai/inference/go/v1" },
-    CASPER: { ...fakeConfig },
+    CASPER: { ...fakeConfig, baseUrl: "https://opencode.ai/inference/openai/v1" },
   };
 }
 

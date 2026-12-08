@@ -15,16 +15,70 @@
  */
 import { parseArgs } from "node:util";
 import { timingSafeEqual } from "node:crypto";
-import type { Server } from "node:http";
+import type { IncomingMessage, Server } from "node:http";
 import { createMagiServer } from "./tools.js";
 import { loadUnitConfigs } from "../core/config.js";
 import type { UnitId, UnitConfig } from "../core/types.js";
 
-const LOOPBACK = new Set(["127.0.0.1", "::1", "localhost"]);
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "::1", "localhost"]);
+const LOOPBACK_PREFIXES = ["127.", "::ffff:127."];
+
+/** Largest HTTP request body accepted, in bytes (finding: unbounded body). */
+const MAX_BODY_BYTES = 2 * 1024 * 1024;
+
+/** Maximum concurrently processed tool requests. */
+const MAX_IN_FLIGHT = 4;
 
 function log(message: string): void {
   // stdout belongs to the MCP wire protocol in stdio mode.
   process.stderr.write(`[magi] ${message}\n`);
+}
+
+function isLoopbackAddress(host: string): boolean {
+  const h = host.toLowerCase().replace(/^\[|\]$/g, "");
+  return LOOPBACK_HOSTS.has(h) || LOOPBACK_PREFIXES.some((p) => h.startsWith(p));
+}
+
+/**
+ * DNS-rebinding defence (finding #1): a browser on the same machine can POST
+ * to 127.0.0.1 via a rebound hostname. Reject any request whose Host header
+ * is not a loopback name, and reject browser-originated requests outright
+ * (MCP clients do not send Origin).
+ */
+function isSameOriginRequest(req: IncomingMessage): boolean {
+  const hostHeader = req.headers.host;
+  if (!hostHeader) {
+    return false;
+  }
+  // Host may carry a port: "127.0.0.1:8765", "[::1]:8765"
+  const hostname = hostHeader.replace(/:\d+$/, "");
+  if (!isLoopbackAddress(hostname)) {
+    return false;
+  }
+  const origin = req.headers.origin;
+  if (origin !== undefined && origin !== "null") {
+    return false;
+  }
+  return true;
+}
+
+/** Reads the body with a hard byte cap, aborting the stream when exceeded. */
+async function readBodyCapped(req: IncomingMessage, limit: number): Promise<Buffer | undefined> {
+  const declared = Number(req.headers["content-length"]);
+  if (Number.isFinite(declared) && declared > limit) {
+    return undefined;
+  }
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buf = chunk as Buffer;
+    total += buf.length;
+    if (total > limit) {
+      return undefined;
+    }
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks, total);
 }
 
 function parseCli() {
@@ -87,7 +141,7 @@ async function runHttp(host: string, port: number, timeoutMs: number): Promise<v
   );
 
   const token = process.env.MAGI_MCP_TOKEN ?? "";
-  const isLoopback = LOOPBACK.has(host);
+  const isLoopback = isLoopbackAddress(host);
   if (!isLoopback && !token) {
     throw new Error(
       `refusing to bind ${host} without MAGI_MCP_TOKEN. ` +
@@ -95,30 +149,70 @@ async function runHttp(host: string, port: number, timeoutMs: number): Promise<v
     );
   }
 
+  // A single loader for the process lifetime (finding: cache churn per request).
+  const loadConfigs = makeLoader();
+  let inFlight = 0;
+  let shuttingDown = false;
+
   const http: Server = createServer(async (req, res) => {
+    if (shuttingDown) {
+      res.writeHead(503, { "Content-Type": "application/json", "Retry-After": "5" });
+      res.end(JSON.stringify({ error: "shutting_down" }));
+      return;
+    }
     try {
       if (req.url === "/healthz" && req.method === "GET") {
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ status: "ok", server: "magi", transport: "http" }));
         return;
       }
+      // Finding #1: refuse rebound hosts and browser-originated requests.
+      if (!isSameOriginRequest(req)) {
+        res.writeHead(403, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "forbidden" }));
+        return;
+      }
       if (token && !checkBearer(req.headers.authorization, token)) {
-        res.writeHead(401, { "Content-Type": "application/json" });
+        res.writeHead(401, { "Content-Type": "application/json", "WWW-Authenticate": "Bearer" });
         res.end(JSON.stringify({ error: "unauthorized" }));
         return;
       }
-      // Stateless mode: an McpServer instance can hold only one transport, so
-      // each request gets its own pair. This also means no session state can
-      // leak between callers.
-      const server = createMagiServer({ loadConfigs: makeLoader(), timeoutMs });
-      const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
-      await server.connect(transport);
-      res.on("close", () => {
-        void transport.close();
-      });
-      await transport.handleRequest(req, res);
+      if (inFlight >= MAX_IN_FLIGHT) {
+        // Finding #3/#4: bounded concurrency; refuse rather than queue
+        // unbounded work that would hold memory and API quota.
+        res.writeHead(503, { "Content-Type": "application/json", "Retry-After": "5" });
+        res.end(JSON.stringify({ error: "busy" }));
+        return;
+      }
+      // Finding: request bodies must be bounded before they reach the SDK.
+      const body = await readBodyCapped(req, MAX_BODY_BYTES);
+      if (body === undefined) {
+        res.writeHead(413, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "payload_too_large" }));
+        return;
+      }
+
+      inFlight++;
+      try {
+        // Stateless mode: an McpServer can hold only one transport, so each
+        // request gets its own pair and no session state can leak.
+        const server = createMagiServer({ loadConfigs, timeoutMs });
+        const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+        await server.connect(transport);
+        const cleanup = () => {
+          void transport.close().catch(() => undefined);
+          void server.close().catch(() => undefined);
+        };
+        res.once("close", cleanup);
+        await transport.handleRequest(req, res, body.length > 0 ? JSON.parse(body.toString("utf-8")) : undefined);
+      } finally {
+        inFlight--;
+      }
     } catch (error) {
-      log(`request failed: ${error instanceof Error ? error.message : String(error)}`);
+      // Finding #5: never echo internals (provider messages may contain keys
+      // or prompt text). Log a redacted form, answer with a generic body.
+      const detail = error instanceof Error ? error.message : String(error);
+      log(`request failed: ${detail.replace(/Bearer\s+\S+/gi, "Bearer ***").slice(0, 200)}`);
       if (!res.headersSent) {
         res.writeHead(500, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ error: "internal error" }));
@@ -133,9 +227,16 @@ async function runHttp(host: string, port: number, timeoutMs: number): Promise<v
   log(`http transport listening on ${host}:${port}${token ? " (bearer required)" : ""}`);
 
   const shutdown = () => {
-    log("shutting down");
+    shuttingDown = true;
+    log(`shutting down (in-flight: ${inFlight})`);
     http.close(() => process.exit(0));
-    setTimeout(() => process.exit(0), 2000).unref();
+    const drain = setInterval(() => {
+      if (inFlight === 0) {
+        clearInterval(drain);
+        process.exit(0);
+      }
+    }, 100);
+    setTimeout(() => process.exit(0), 5000).unref();
   };
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);

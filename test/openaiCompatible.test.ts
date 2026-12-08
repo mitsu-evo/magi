@@ -4,36 +4,43 @@ import {
   chatCompletion,
   sanitizeErrorBody,
 } from "../src/providers/openaiCompatible.js";
-import { chatResponse, stubFetch } from "../test/helpers.js";
+import { chatResponse, stubFetch, TEST_ALLOWED_HOSTS } from "../test/helpers.js";
 
 afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("assertSecureBaseUrl (MAGI review finding #2)", () => {
-  it("accepts https endpoints", () => {
-    expect(() => assertSecureBaseUrl("https://api.example.test/v1")).not.toThrow();
+describe("assertSecureBaseUrl (finding: arbitrary host)", () => {
+  it("accepts allow-listed https endpoints", () => {
+    expect(() => assertSecureBaseUrl("https://api.example.test/v1", ["example.test"])).not.toThrow();
   });
 
-  it("accepts http only for localhost endpoints", () => {
+  it("rejects hosts that are not on the allow-list", () => {
+    expect(() => assertSecureBaseUrl("https://attacker.example.test/v1")).toThrowError(
+      /baseUrl host is not allowed/,
+    );
+  });
+
+  it("accepts the built-in provider hosts", () => {
+    expect(() => assertSecureBaseUrl("https://opencode.ai/inference/go/v1")).not.toThrow();
+    expect(() => assertSecureBaseUrl("https://api.commandcode.ai/provider/v1")).not.toThrow();
+  });
+
+  it("accepts http only for loopback", () => {
     expect(() => assertSecureBaseUrl("http://localhost:11434/v1")).not.toThrow();
     expect(() => assertSecureBaseUrl("http://127.0.0.1:8080/v1")).not.toThrow();
-    expect(() => assertSecureBaseUrl("http://mypc.localhost:8080/v1")).not.toThrow();
-  });
-
-  it("rejects plain http remote endpoints", () => {
-    expect(() => assertSecureBaseUrl("http://attacker.example.test/v1")).toThrowError(
+    expect(() => assertSecureBaseUrl("http://attacker.test/v1", ["attacker.test"])).toThrowError(
       /baseUrl must be https/,
     );
-    expect(() => assertSecureBaseUrl("http://10.0.0.5/v1")).toThrowError(/baseUrl must be https/);
   });
 
-  it("rejects unparseable baseUrls", () => {
+  it("rejects .localhost as a plaintext exception", () => {
+    expect(() => assertSecureBaseUrl("http://evil.localhost/v1")).toThrowError(/not allowed|https/);
+  });
+
+  it("rejects unparseable baseUrls and non-http protocols", () => {
     expect(() => assertSecureBaseUrl("not a url")).toThrowError(/invalid baseUrl/);
-  });
-
-  it("rejects ftp and other protocols", () => {
-    expect(() => assertSecureBaseUrl("ftp://files.example.test")).toThrowError(/baseUrl must be https/);
+    expect(() => assertSecureBaseUrl("ftp://opencode.ai/x")).toThrowError(/https/);
   });
 });
 
@@ -65,7 +72,7 @@ describe("sanitizeErrorBody (MAGI review finding #7)", () => {
     );
     await expect(
       chatCompletion({
-        baseUrl: "https://unit.test/v1",
+        baseUrl: "https://opencode.ai/inference/go/v1",
         apiKey: "k",
         model: "m",
         system: "s",
@@ -79,7 +86,7 @@ describe("sanitizeErrorBody (MAGI review finding #7)", () => {
 
 describe("chatCompletion fail-safe checks", () => {
   const baseOptions = {
-    baseUrl: "https://unit.test/v1",
+    baseUrl: "https://opencode.ai/inference/openai/v1",
     apiKey: "k",
     model: "m",
     system: "s",

@@ -6,11 +6,14 @@ export {
   DEFAULT_MAX_TOKENS,
   DEFAULT_ENV_FILE,
   MODEL_MAX_TOKENS,
+  ABSOLUTE_MAX_TOKENS,
   REASONING_MIN_MAX_TOKENS,
   clampMaxTokens,
   loadUnitConfig,
   loadUnitConfigs,
 } from "./core/config.js";
+export { compressSubject, DEFAULT_SUBJECT_BUDGET } from "./core/compress.js";
+export type { CompressOptions } from "./core/compress.js";
 export type { LoadConfigOptions } from "./core/config.js";
 export {
   ROLE_PROMPT,

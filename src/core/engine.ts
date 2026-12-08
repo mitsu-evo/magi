@@ -21,13 +21,15 @@ import {
   ROLE_PROMPT,
   VETO_SYSTEM_EXTRA,
 } from "./prompts.js";
-import { CLIENT_HEADERS, chatCompletion } from "../providers/openaiCompatible.js";
+import { CLIENT_HEADERS, chatCompletion, DEFAULT_ALLOWED_HOSTS } from "../providers/openaiCompatible.js";
 
 export const DEFAULT_TIMEOUT_MS = 180_000;
 
 export interface MagiCallOptions {
   /** Per-call HTTP timeout override. */
   timeoutMs?: number;
+  /** Additional trusted hosts for baseUrl (beyond the built-in allow-list). */
+  allowedHosts?: string[];
 }
 
 function timeoutFor(options: MagiCallOptions | undefined): number {
@@ -44,6 +46,7 @@ async function callUnit(
   systemExtra: string,
   userMessage: string,
   timeoutMs: number,
+  allowedHosts: string[],
 ): Promise<string> {
   // MAGI review finding #11: the OpenCode session headers are an endpoint
   // requirement of opencode.ai only — never send them to third-party
@@ -66,6 +69,7 @@ async function callUnit(
     maxTokens: config.maxTokens,
     timeoutMs,
     extraHeaders,
+    allowedHosts,
   });
   return completion.content;
 }
@@ -95,7 +99,14 @@ export async function magiConsult(
 
   const settled = await Promise.allSettled(
     UNITS.map((unit) =>
-      callUnit(unit, configs[unit], CONSULT_SYSTEM_EXTRA, userMessage, timeoutFor(options)),
+      callUnit(
+        unit,
+        configs[unit],
+        CONSULT_SYSTEM_EXTRA,
+        userMessage,
+        timeoutFor(options),
+        options.allowedHosts ?? DEFAULT_ALLOWED_HOSTS,
+      ),
     ),
   );
 
@@ -117,6 +128,7 @@ export async function magiConsult(
       CONSULT_SYNTHESIS_EXTRA,
       "## 3ユニットの分析\n" + JSON.stringify(units, null, 2),
       timeoutFor(options),
+      options.allowedHosts ?? DEFAULT_ALLOWED_HOSTS,
     );
     synthesis = extractFirstJsonObject(summaryRaw) ?? { summary: summaryRaw.trim() };
   } catch (err) {
@@ -145,7 +157,14 @@ export async function magiPlan(
 
   const settled = await Promise.allSettled(
     UNITS.map((unit) =>
-      callUnit(unit, configs[unit], PLAN_SYSTEM_EXTRA, userMessage, timeoutFor(options)),
+      callUnit(
+        unit,
+        configs[unit],
+        PLAN_SYSTEM_EXTRA,
+        userMessage,
+        timeoutFor(options),
+        options.allowedHosts ?? DEFAULT_ALLOWED_HOSTS,
+      ),
     ),
   );
 
@@ -178,7 +197,14 @@ export async function magiReview(
 
   const settled = await Promise.allSettled(
     UNITS.map((unit) =>
-      callUnit(unit, configs[unit], REVIEW_SYSTEM_EXTRA, userMessage, timeoutFor(options)),
+      callUnit(
+        unit,
+        configs[unit],
+        REVIEW_SYSTEM_EXTRA,
+        userMessage,
+        timeoutFor(options),
+        options.allowedHosts ?? DEFAULT_ALLOWED_HOSTS,
+      ),
     ),
   );
 
@@ -236,7 +262,14 @@ export async function magiVeto(
 
   const settled = await Promise.allSettled(
     UNITS.map((unit) =>
-      callUnit(unit, configs[unit], VETO_SYSTEM_EXTRA, userMessage, timeoutFor(options)),
+      callUnit(
+        unit,
+        configs[unit],
+        VETO_SYSTEM_EXTRA,
+        userMessage,
+        timeoutFor(options),
+        options.allowedHosts ?? DEFAULT_ALLOWED_HOSTS,
+      ),
     ),
   );
 

@@ -19,6 +19,8 @@
     "ci:review": "node scripts/review-diff.mjs",
     "mcp:smoke": "node scripts/mcp-smoke.mjs",
     "mcp:live": "node scripts/mcp-live.mjs",
+    "mcp:security": "node scripts/http-security.mjs",
+    "mcp:compress": "node scripts/compress-check.mjs",
     "mcp": "node dist/mcp/server.js"
   },
   "devDependencies": {

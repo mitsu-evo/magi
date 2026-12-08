@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { magiReview, magiVeto } from "../src/core/engine.js";
-import { clampMaxTokens, loadUnitConfig, MODEL_MAX_TOKENS, REASONING_MIN_MAX_TOKENS } from "../src/core/config.js";
+import { clampMaxTokens, loadUnitConfig, MODEL_MAX_TOKENS, ABSOLUTE_MAX_TOKENS, REASONING_MIN_MAX_TOKENS } from "../src/core/config.js";
 import { normalizeVoteResult, vetoDecision } from "../src/core/veto.js";
 import { aggregateReview } from "../src/core/review.js";
 import { UNITS } from "../src/core/types.js";
@@ -186,11 +186,12 @@ describe("magiVeto fail-safe (MAGI review finding #1)", () => {
 });
 
 describe("clampMaxTokens (MAGI review finding #3)", () => {
-  it("clamps configured values to the per-unit model cap", () => {
+  it("clamps configured values to the absolute provider ceiling", () => {
     expect(clampMaxTokens("MELCHIOR", "deepseek-v4.1-flash", 100_000)).toBe(
       MODEL_MAX_TOKENS.MELCHIOR,
     );
-    expect(clampMaxTokens("CASPER", "z-ai/glm-5.3-flash", 50_000)).toBe(MODEL_MAX_TOKENS.CASPER);
+    expect(clampMaxTokens("CASPER", "z-ai/glm-5.3-flash", 50_000)).toBe(50_000);
+    expect(clampMaxTokens("CASPER", "z-ai/glm-5.3-flash", 5_000_000)).toBe(ABSOLUTE_MAX_TOKENS);
   });
 
   it("clamps reasoning models UP to the minimum budget so content is never lost", () => {
@@ -210,12 +211,12 @@ describe("clampMaxTokens (MAGI review finding #3)", () => {
     });
     expect(config.maxTokens).toBe(REASONING_MIN_MAX_TOKENS);
 
-    // huge env value is clamped down to the model cap
+    // huge env value is clamped to the absolute provider ceiling
     const capped = loadUnitConfig("CASPER", {
-      env: { CASPER_API_KEY: "k", CASPER_MAX_TOKENS: "999999" },
+      env: { CASPER_API_KEY: "k", CASPER_MAX_TOKENS: "9999999" },
       envFile: "Z:/missing/.env.local",
     });
-    expect(capped.maxTokens).toBe(MODEL_MAX_TOKENS.CASPER);
+    expect(capped.maxTokens).toBe(ABSOLUTE_MAX_TOKENS);
   });
 });
 

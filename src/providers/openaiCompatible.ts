@@ -25,6 +25,8 @@ export interface ChatCompletionOptions {
   maxTokens: number;
   timeoutMs: number;
   extraHeaders?: Record<string, string>;
+  /** Additional trusted hosts on top of DEFAULT_ALLOWED_HOSTS. */
+  allowedHosts?: string[];
 }
 
 export interface ChatCompletionResult {
@@ -35,13 +37,25 @@ export interface ChatCompletionResult {
 }
 
 /**
- * Fail-safe (MAGI review finding #2): the Authorization header and the user
- * context are sent to the configured baseUrl, which may come from
- * workspace settings or .env.local. Refuse non-HTTPS endpoints except for
- * explicitly local ones so a tampered/misconfigured baseUrl cannot leak
- * keys and code over plaintext HTTP.
+ * Fail-safe: the Authorization header and the user context are sent to the
+ * configured baseUrl, which may come from settings or .env.local. Refuse
+ * non-HTTPS endpoints except loopback, and refuse any host that is not on
+ * the allow-list so a tampered config cannot redirect keys to an attacker
+ * (finding: arbitrary host).
  */
-export function assertSecureBaseUrl(baseUrl: string): void {
+export const DEFAULT_ALLOWED_HOSTS = [
+  "opencode.ai",
+  "api.commandcode.ai",
+  "api.openai.com",
+  "localhost",
+  "127.0.0.1",
+  "::1",
+];
+
+export function assertSecureBaseUrl(
+  baseUrl: string,
+  allowedHosts: string[] = DEFAULT_ALLOWED_HOSTS,
+): void {
   let url: URL;
   try {
     url = new URL(baseUrl);
@@ -53,12 +67,59 @@ export function assertSecureBaseUrl(baseUrl: string): void {
     hostname === "localhost" ||
     hostname === "::1" ||
     hostname === "[::1]" ||
-    hostname === "127.0.0.1" ||
-    hostname.endsWith(".localhost");
+    hostname === "127.0.0.1";
   if (url.protocol !== "https:" && !isLocal) {
     throw new Error(
-      `baseUrl must be https:// (localhost is allowed to use http): ${baseUrl}`,
+      `baseUrl must be https:// (loopback hosts may use http): ${hostname}`,
     );
+  }
+  // `.localhost` is a public suffix that DNS can map anywhere — not loopback.
+  if (hostname.endsWith(".localhost") && !isLocal) {
+    throw new Error(`baseUrl host is not allowed: ${hostname}`);
+  }
+  const allowed = allowedHosts.some(
+    (host) => hostname === host || hostname.endsWith(`.${host}`),
+  );
+  if (!allowed) {
+    throw new Error(
+      `baseUrl host is not allowed: ${hostname}. ` +
+        `Add it to the allow-list explicitly if you trust it.`,
+    );
+  }
+}
+
+/** Cap on the response body we are willing to buffer (finding: memory). */
+export const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
+
+/**
+ * Reads a fetch body while enforcing a hard byte ceiling and normalising the
+ * text encoding (issue: unbounded buffering of provider responses).
+ */
+async function readResponseCapped(response: Response, limit: number): Promise<string> {
+  const body = response.body;
+  if (!body) {
+    return "";
+  }
+  const reader = body.getReader();
+  const decoder = new TextDecoder("utf-8");
+  let received = 0;
+  let text = "";
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) {
+        break;
+      }
+      received += value.byteLength;
+      if (received > limit) {
+        throw new Error(`response exceeded ${limit} bytes`);
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+    text += decoder.decode();
+    return text;
+  } finally {
+    void reader.cancel().catch(() => undefined);
   }
 }
 
@@ -67,26 +128,45 @@ export function assertSecureBaseUrl(baseUrl: string): void {
  * request material (API key fragments, prompt content). Mask anything that
  * looks like a credential before it reaches showErrorMessage/OutputChannel.
  */
-export function sanitizeErrorBody(text: string): string {
-  return text
+export function sanitizeErrorBody(text: string, secrets: string[] = []): string {
+  let masked = text;
+  // Known secrets first: a short key that does not match any pattern still
+  // gets removed because we replace the actual value.
+  for (const secret of secrets) {
+    if (secret.length >= 8) {
+      masked = masked.split(secret).join("***");
+    }
+  }
+  return masked
     .replace(/Bearer\s+\S+/gi, "Bearer ***")
-    .replace(/sk-[A-Za-z0-9]{6,}/g, "sk-***")
+    .replace(/sk-[A-Za-z0-9_-]{6,}/g, "sk-***")
     .replace(/x-api-key[=:]\s*\S+/gi, "x-api-key=***")
-    .replace(/authorization[=:]\s*\S+/gi, "authorization=***")
-    // long opaque tokens (>=28 chars) that could be leaked API keys
-    .replace(/[A-Za-z0-9_\-]{28,}/g, "***");
+    .replace(/authorization[=:]\s*[^\s,}]+/gi, "authorization=***")
+    .replace(/[A-Za-z0-9_\-]{28,}/g, "***")
+    .replace(/[\w.-]+@[\w.-]+\.\w+/g, "***@***");
 }
 
 export async function chatCompletion(options: ChatCompletionOptions): Promise<ChatCompletionResult> {
-  assertSecureBaseUrl(options.baseUrl);
+  assertSecureBaseUrl(options.baseUrl, [
+    ...DEFAULT_ALLOWED_HOSTS,
+    ...(options.allowedHosts ?? []),
+  ]);
   const url = options.baseUrl.replace(/\/+$/, "") + "/chat/completions";
+  // Finding: extraHeaders must never be able to override authentication.
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    ...Object.fromEntries(
+      Object.entries(options.extraHeaders ?? {}).filter(
+        ([key]) => !/^(authorization|content-length|host)$/i.test(key),
+      ),
+    ),
+  };
+  headers.Authorization = `Bearer ${options.apiKey}`;
   const response = await fetch(url, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${options.apiKey}`,
-      ...(options.extraHeaders ?? {}),
-    },
+    // Finding: a 30x could downgrade https to http and leak the key.
+    redirect: "error",
+    headers,
     body: JSON.stringify({
       model: options.model,
       max_tokens: options.maxTokens,
@@ -99,18 +179,24 @@ export async function chatCompletion(options: ChatCompletionOptions): Promise<Ch
   });
 
   if (!response.ok) {
-    const body = await response.text();
+    const body = await readResponseCapped(response, 8 * 1024).catch(() => "");
     throw new Error(
-      `HTTP ${response.status} ${response.statusText}: ${sanitizeErrorBody(body.slice(0, 300))}`,
+      `HTTP ${response.status} ${response.statusText}: ${sanitizeErrorBody(body, [options.apiKey]).slice(0, 300)}`,
     );
   }
 
-  const data = (await response.json()) as {
+  const raw = await readResponseCapped(response, MAX_RESPONSE_BYTES);
+  let data: {
     choices?: Array<{
       message?: { content?: unknown; reasoning_content?: unknown };
       finish_reason?: string | null;
     }>;
   };
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    throw new Error("provider returned non-JSON response");
+  }
   const choice = data.choices?.[0];
   const message = choice?.message;
   const content = typeof message?.content === "string" ? message.content : "";

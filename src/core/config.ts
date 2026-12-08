@@ -18,27 +18,30 @@ export const DEFAULT_MODEL: Record<UnitId, string> = {
 export const DEFAULT_MAX_TOKENS = 1600;
 
 /**
- * Conservative per-unit OUTPUT token caps (MAGI review finding #3).
- * MELCHIOR (deepseek-v4.1-flash) and BALTHASAR (hy4-flash) were verified
- * live to accept 12000+ (2026-12); they are clamped at 16384 until the
- * provider limits are confirmed. If a provider rejects a large max_tokens
- * the call fails as a unit error and is surfaced (never silently clamped
- * on the wire beyond these values).
+ * Per-unit OUTPUT token caps.
+ *
+ * Measured 2026-12: all three providers accept up to 1_048_576 for
+ * `max_tokens` (verified with a trivial prompt; billing is per generated
+ * token, so an oversized ceiling costs nothing by itself). A huge ceiling
+ * only risks runaway latency, so the practical cap is much lower.
  */
 export const MODEL_MAX_TOKENS: Record<UnitId, number> = {
-  MELCHIOR: 16384,
-  BALTHASAR: 16384,
-  CASPER: 8192,
+  MELCHIOR: 131_072,
+  BALTHASAR: 131_072,
+  CASPER: 131_072,
 };
 
+/** Absolute ceiling accepted by all providers (explicit opt-in only). */
+export const ABSOLUTE_MAX_TOKENS = 1_048_576;
+
 /**
- * Reasoning models emit reasoning_content before any visible content;
- * a small budget is spent entirely on reasoning and the content comes back
- * empty (finish_reason=length). Verified live 2026-12: both models need
- * ~12000 to complete a plan/review JSON. Configured values below this are
- * clamped UP for these models so the tool keeps working (finding #3).
+ * Reasoning models emit reasoning_content before any visible content; a small
+ * budget is spent entirely on reasoning and the content comes back empty
+ * (finish_reason=length). Measured: a 35 KB review subject consumed ~47 K
+ * characters of reasoning (~15-20 K tokens), so 128 K is comfortably enough
+ * while still bounding runaway output.
  */
-export const REASONING_MIN_MAX_TOKENS = 12000;
+export const REASONING_MIN_MAX_TOKENS = 131_072;
 const REASONING_MODELS = new Set(["deepseek-v4.1-flash", "hy4-flash"]);
 
 export function clampMaxTokens(unit: UnitId, model: string, maxTokens: number): number {
@@ -46,7 +49,7 @@ export function clampMaxTokens(unit: UnitId, model: string, maxTokens: number): 
   if (REASONING_MODELS.has(model) && value < REASONING_MIN_MAX_TOKENS) {
     value = REASONING_MIN_MAX_TOKENS;
   }
-  return Math.min(value, MODEL_MAX_TOKENS[unit]);
+  return Math.min(value, ABSOLUTE_MAX_TOKENS);
 }
 
 export const DEFAULT_ENV_FILE = "C:\\AI\\magi-vscode\\.env.local";
