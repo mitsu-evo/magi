@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   assertSecureBaseUrl,
   chatCompletion,
+  listModels,
   sanitizeErrorBody,
 } from "../src/providers/openaiCompatible.js";
 import { chatResponse, stubFetch, TEST_ALLOWED_HOSTS } from "../test/helpers.js";
@@ -90,6 +91,37 @@ describe("chatCompletion reasoning effort", () => {
     await chatCompletion({ ...base, reasoningEffort: "max" });
     const body = JSON.parse(String(calls[0]!.init.body)) as Record<string, unknown>;
     expect(body.reasoning_effort).toBe("high");
+  });
+});
+
+describe("listModels", () => {
+  const base = {
+    baseUrl: "https://opencode.ai/inference/go/v1",
+    apiKey: "k",
+    allowedHosts: ["opencode.ai"],
+  };
+
+  it("parses the OpenAI {data:[{id}]} shape and de-duplicates", async () => {
+    const { calls } = stubFetch(
+      () =>
+        new Response(
+          JSON.stringify({ data: [{ id: "b-model" }, { id: "a-model" }, { id: "a-model" }] }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+    );
+    const ids = await listModels(base);
+    expect(ids).toEqual(["a-model", "b-model"]);
+    expect(calls[0]!.url).toBe("https://opencode.ai/inference/go/v1/models");
+  });
+
+  it("tolerates a bare array response", async () => {
+    stubFetch(() => new Response(JSON.stringify(["x", "y"]), { status: 200 }));
+    expect(await listModels(base)).toEqual(["x", "y"]);
+  });
+
+  it("surfaces an HTTP error instead of pretending the list is empty", async () => {
+    stubFetch(() => new Response("nope", { status: 500, statusText: "Server Error" }));
+    await expect(listModels(base)).rejects.toThrow(/HTTP 500/);
   });
 });
 

@@ -1,5 +1,6 @@
 import * as fs from "node:fs/promises";
 import * as fsSync from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { spawn } from "node:child_process";
 import * as vscode from "vscode";
@@ -27,6 +28,7 @@ import type { LiveMode, LiveRun } from "../../src/core/live.js";
 import type { MagiCallOptions } from "../../src/core/engine.js";
 import type { ReasoningEffort } from "../../src/core/types.js";
 import { supportsReasoningEffort } from "../../src/providers/openaiCompatible.js";
+import { listModels } from "../../src/providers/openaiCompatible.js";
 
 const UNIT_LABEL: Record<UnitId, string> = {
   MELCHIOR: "MELCHIOR-1 (科学者)",
@@ -74,6 +76,7 @@ export function activate(context: vscode.ExtensionContext): void {
   register("magi.mcp.stopServer", async () => runStopServer());
   register("magi.mcp.copyConfig", () => runCopyConfig());
   register("magi.mcp.guide", () => runGuide());
+  register("magi.installSkill", () => runInstallSkill());
   register("magi.openLive", async () => {
     await vscode.commands.executeCommand("magi.live.focus");
   });
@@ -101,6 +104,12 @@ export function activate(context: vscode.ExtensionContext): void {
           });
           // Resolve key presence (async) and include it in the first render.
           void refreshKeyPresence().then(() => postLive());
+          // Fetch endpoint model lists so the per-unit selects are populated.
+          void refreshModelLists().then((changed) => {
+            if (changed) {
+              postLive();
+            }
+          });
           view.onDidDispose(() => {
             liveView = undefined;
             stopLivePoller();
@@ -147,6 +156,7 @@ export function activate(context: vscode.ExtensionContext): void {
           { label: "$(debug-stop) MCP HTTPサーバーを停止", command: "magi.mcp.stopServer" },
           { label: "$(clippy) MCP設定スニペットをコピー", command: "magi.mcp.copyConfig" },
           { label: "$(book) MCP導入ガイドを開く", command: "magi.mcp.guide" },
+          { label: "$(tools) SKILL.md をエージェントにインストール", command: "magi.installSkill" },
         ],
         { placeHolder: "MAGIコマンドを選択" },
       );
@@ -541,10 +551,126 @@ function liveUiState(): LiveViewState {
     defaults: {
       ...liveDefaults,
       effortSupported: effortSupport(),
+      models: modelLists,
+      modelIds: {
+        // An explicitly empty selection ("不参加") must win over settings.
+        MELCHIOR:
+          modelSelections.MELCHIOR !== undefined
+            ? modelSelections.MELCHIOR
+            : settings().get<string>("melchior.model") ?? "",
+        BALTHASAR:
+          modelSelections.BALTHASAR !== undefined
+            ? modelSelections.BALTHASAR
+            : settings().get<string>("balthasar.model") ?? "",
+        CASPER:
+          modelSelections.CASPER !== undefined
+            ? modelSelections.CASPER
+            : settings().get<string>("casper.model") ?? "",
+      },
+      configuredModels: {
+        MELCHIOR: settings().get<string>("melchior.model") ?? "",
+        BALTHASAR: settings().get<string>("balthasar.model") ?? "",
+        CASPER: settings().get<string>("casper.model") ?? "",
+      },
+      modelErrors,
     },
     settings: readUiSettings(),
     acceptedSeq,
   };
+}
+
+/** Cached model lists + selected model per unit (populated lazily). */
+let modelLists: Record<string, string[]> = {};
+let modelSelections: Record<string, string> = {};
+let modelErrors: Record<string, string> = {};
+let modelsFetching = false;
+
+/**
+ * Fetches each unit's model list from its endpoint (GET /models) using the
+ * currently configured URL and key. Failures are logged and ignored: the UI
+ * falls back to the model id already in settings.
+ */
+async function refreshModelLists(): Promise<boolean> {
+  if (modelsFetching) {
+    return false;
+  }
+  modelsFetching = true;
+  let changed = false;
+  try {
+    for (const unit of ["MELCHIOR", "BALTHASAR", "CASPER"] as const) {
+      const lower = unit.toLowerCase();
+      // Resolve baseUrl and apiKey as a PAIR from one source. A key must never
+      // travel to a URL that came from a different (possibly default) source.
+      let envConfig: { baseUrl: string; apiKey: string } | undefined;
+      try {
+        const loaded = loadUnitConfig(unit, { envFile: settings().get<string>("envFile") });
+        envConfig = { baseUrl: loaded.baseUrl, apiKey: loaded.apiKey };
+      } catch {
+        envConfig = undefined;
+      }
+      const settingsUrl = settings().get<string>(`${lower}.baseUrl`);
+      const settingsKey = settings().get<string>(`${lower}.apiKey`)?.trim();
+      const secretKey = await secretStorage?.get(SECRET_KEYS[unit]);
+
+      let baseUrl: string | undefined;
+      let apiKey: string | undefined;
+      const defaultUrl = DEFAULT_BASE_URL[unit];
+      const sameAsDefault = (url: string | undefined): boolean =>
+        !url || url.replace(/\/+$/, "") === defaultUrl.replace(/\/+$/, "");
+
+      if (settingsUrl || settingsKey) {
+        baseUrl = settingsUrl ?? defaultUrl;
+        // A SecretStorage key has no recorded endpoint; it may only be sent to
+        // the default URL (or a settings URL that equals it). Sending it to a
+        // custom URL the key was never registered for could leak the key.
+        apiKey =
+          settingsKey ||
+          (secretKey && sameAsDefault(baseUrl) ? secretKey : undefined) ||
+          (settingsUrl && envConfig?.baseUrl === baseUrl ? envConfig.apiKey : undefined);
+      } else if (secretKey) {
+        // SecretStorage key: only ever to the default endpoint.
+        baseUrl = defaultUrl;
+        apiKey = secretKey;
+      } else if (envConfig) {
+        // env key + env URL: a consistent pair.
+        baseUrl = envConfig.baseUrl;
+        apiKey = envConfig.apiKey;
+      }
+
+      if (!baseUrl || !apiKey) {
+        outputChannel?.appendLine(`[models] ${unit}: skipped (no key/URL pair)`);
+        modelErrors = { ...modelErrors, [unit]: "APIキーが未設定です（⚙ 設定で入力）" };
+        changed = true;
+        continue;
+      }
+      try {
+        const ids = await listModels({ baseUrl, apiKey });
+        if (ids.length > 0) {
+          if (JSON.stringify(ids) !== JSON.stringify(modelLists[unit])) {
+            modelLists = { ...modelLists, [unit]: ids };
+            changed = true;
+          }
+          if (modelErrors[unit]) {
+            const next = { ...modelErrors };
+            delete next[unit];
+            modelErrors = next;
+            changed = true;
+          }
+        } else {
+          modelErrors = { ...modelErrors, [unit]: "モデル一覧が空でした" };
+          changed = true;
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        outputChannel?.appendLine(`[models] ${unit}: ${message}`);
+        modelErrors = { ...modelErrors, [unit]: message.slice(0, 120) };
+        changed = true;
+      }
+    }
+  } finally {
+    modelsFetching = false;
+  }
+  return changed;
 }
 
 /** Whether each unit's endpoint is known to accept reasoning_effort. */
@@ -691,6 +817,7 @@ interface ViewMessage {
   mode?: string;
   participants?: string[];
   efforts?: Record<string, string>;
+  models?: Record<string, string>;
   entries?: Record<string, { model?: string; baseUrl?: string; apiKey?: string }>;
 }
 
@@ -741,6 +868,17 @@ async function handleLiveMessage(message: ViewMessage): Promise<void> {
           next[unit] = normalizeEffort(message.efforts[unit]);
         }
         liveDefaults = { ...liveDefaults, reasoning: next };
+      }
+      if (message.models && typeof message.models === "object") {
+        const next = { ...modelSelections };
+        for (const unit of ["MELCHIOR", "BALTHASAR", "CASPER"]) {
+          // An empty value is meaningful: the user deselected that seat.
+          const value = message.models[unit];
+          if (typeof value === "string") {
+            next[unit] = value.trim();
+          }
+        }
+        modelSelections = next;
       }
       return;
     case "submit":
@@ -841,6 +979,7 @@ async function saveSidebarSettings(
   }
   outputChannel?.appendLine("[live] settings saved from sidebar");
   await refreshKeyPresence();
+  await refreshModelLists();
   postLive();
 }
 
@@ -878,6 +1017,8 @@ async function submitFromSidebar(message: ViewMessage): Promise<void> {
   const mode = (message.mode ?? liveDefaults.mode) as LiveMode;
   const participants = (message.participants?.length ? message.participants : liveDefaults.participants) as UnitId[];
   const efforts = { ...liveDefaults.reasoning, ...(message.efforts ?? {}) };
+  // Sidebar model selection wins for this run (one model per unit).
+  const selections = { ...modelSelections, ...(message.models ?? {}) };
 
   const sessionId = newSessionRecord(mode, topic);
   // Begin the run BEFORE resolving configs: if config resolution fails, the
@@ -907,10 +1048,14 @@ async function submitFromSidebar(message: ViewMessage): Promise<void> {
   // Per-unit provider reasoning effort (low/high/max…) — this is the model's
   // own knob, not a token budget. Invalid values are normalised to "default"
   // and the provider helper drops the field entirely for unsupported hosts.
+  // A model is overridden only when the sidebar actually picked one, so a
+  // model missing from the endpoint's list keeps the configured value.
   for (const unit of Object.keys(configs) as UnitId[]) {
     const effort = normalizeEffort(efforts[unit]);
+    const selectedModel = selections[unit];
     configs[unit] = {
       ...configs[unit],
+      model: selectedModel?.trim() ? selectedModel.trim() : configs[unit].model,
       reasoningEffort: effort === "default" ? undefined : effort,
     };
   }
@@ -1238,6 +1383,115 @@ async function runImportEnvFile(channel: vscode.OutputChannel): Promise<void> {
   await vscode.window.showInformationMessage(
     `MAGI: ${choice.length} ユニットのAPIキーをSecretStorageに取り込みました（元ファイルは変更していません）。`,
   );
+}
+
+// ---------------------------------------------------------------------------
+// skill installation: SKILL.md -> agent skill folders (OpenCode, Claude Code,
+// Kilo Code workspace rules). The skill teaches MCP-capable agents when and
+// how to call the magi tools, so it ships with the extension.
+// ---------------------------------------------------------------------------
+
+interface SkillTarget {
+  id: string;
+  label: string;
+  detail: string;
+  /** Absolute path of the SKILL.md file to install. */
+  file: string;
+}
+
+function skillTargets(): SkillTarget[] {
+  const home = os.homedir();
+  const folders = vscode.workspace.workspaceFolders ?? [];
+  const targets: SkillTarget[] = [
+    {
+      id: "opencode",
+      label: "OpenCode (グローバル)",
+      detail: path.join("~", ".config", "opencode", "skills", "magi", "SKILL.md"),
+      file: path.join(home, ".config", "opencode", "skills", "magi", "SKILL.md"),
+    },
+    {
+      id: "claude",
+      label: "Claude Code (グローバル)",
+      detail: path.join("~", ".claude", "skills", "magi", "SKILL.md"),
+      file: path.join(home, ".claude", "skills", "magi", "SKILL.md"),
+    },
+  ];
+  if (folders.length > 0) {
+    targets.push({
+      id: "kilo",
+      label: "Kilo Code (このワークスペース)",
+      detail: path.join(folders[0]!.uri.fsPath, ".kilocode", "rules", "magi.md"),
+      file: path.join(folders[0]!.uri.fsPath, ".kilocode", "rules", "magi.md"),
+    });
+  }
+  return targets;
+}
+
+/** Bundled skill location: packaged as <ext>/skill/SKILL.md (prepare-package
+ * copies it); in a repo checkout, fall back to the sibling repo folder. */
+function bundledSkillPath(): string {
+  const extensionPath = extensionContext?.extensionPath ?? ".";
+  const bundled = path.join(extensionPath, "skill", "SKILL.md");
+  if (fsSync.existsSync(bundled)) {
+    return bundled;
+  }
+  return path.join(extensionPath, "..", "skill", "SKILL.md");
+}
+
+async function runInstallSkill(): Promise<void> {
+  const source = bundledSkillPath();
+  let content: string;
+  try {
+    content = await fs.readFile(source, "utf-8");
+  } catch {
+    throw new Error(`SKILL.md を読めませんでした: ${source}`);
+  }
+  // Substitute the machine-specific paths at install time: a skill committed
+  // with one developer's absolute paths would be wrong everywhere else.
+  const serverPath = mcpServerPath();
+  content = content
+    .split("{{MAGI_SERVER_PATH}}").join(serverPath)
+    .split("{{MAGI_ENV_FILE}}").join(resolveEnvFilePath(settings().get<string>("envFile") ?? ""));
+  const targets = skillTargets();
+  const choice = await vscode.window.showQuickPick(
+    targets.map((target) => ({ label: target.label, detail: target.detail, id: target.id })),
+    { placeHolder: "SKILL.md のインストール先を選択（複数選択可）", canPickMany: true },
+  );
+  if (!choice || choice.length === 0) {
+    return;
+  }
+  const installed: string[] = [];
+  for (const item of choice) {
+    const target = targets.find((entry) => entry.id === item.id)!;
+    await fs.mkdir(path.dirname(target.file), { recursive: true });
+    // A different existing content may be hand-edited: never overwrite silently.
+    let existing: string | undefined;
+    try {
+      existing = await fs.readFile(target.file, "utf-8");
+    } catch {
+      existing = undefined;
+    }
+    if (existing !== undefined && existing !== content) {
+      const overwrite = await vscode.window.showWarningMessage(
+        `${target.file} は既に存在し、内容が異なります。上書きしますか？`,
+        { modal: true },
+        "上書きする",
+      );
+      if (overwrite !== "上書きする") {
+        continue;
+      }
+    }
+    await fs.writeFile(target.file, content, "utf-8");
+    installed.push(target.file);
+    outputChannel?.appendLine(`[skill] installed -> ${target.file}`);
+  }
+  if (installed.length === 0) {
+    await vscode.window.showInformationMessage("MAGI: スキルのインストールはキャンセルされました。");
+  } else {
+    await vscode.window.showInformationMessage(
+      `MAGI: SKILL.md を ${installed.length} 件所にインストールしました:\n${installed.join("\n")}`,
+    );
+  }
 }
 
 // ---------------------------------------------------------------------------

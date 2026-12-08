@@ -8,6 +8,7 @@ extension/out/
 # Generated at package time
 extension/README.md
 extension/LICENSE
+extension/skill/
 
 # Packaged extension
 *.vsix

@@ -34,6 +34,14 @@ export interface UiDefaults {
   reasoning: Record<string, string>;
   /** Per-unit: does the configured endpoint accept reasoning_effort? */
   effortSupported?: Record<string, boolean>;
+  /** Per-unit model ids fetched from each endpoint's GET /models. */
+  models?: Record<string, string[]>;
+  /** Per-unit currently selected model id. */
+  modelIds?: Record<string, string>;
+  /** Per-unit model id from settings (always offered as "(設定値)"). */
+  configuredModels?: Record<string, string>;
+  /** Per-unit reason the model list could not be loaded, if any. */
+  modelErrors?: Record<string, string>;
 }
 
 export interface UiSettingsEntry {
@@ -135,15 +143,23 @@ const STYLES = `
                   padding: 4px 6px; border-radius: 3px; overflow-y: auto;
                   background: var(--vscode-input-background); color: var(--vscode-input-foreground);
                   border: 1px solid var(--vscode-input-border, var(--vscode-panel-border)); }
-  .bar .selects { display: flex; gap: 4px; margin-top: 3px; align-items: center; }
-  .bar .selects select {
-    font-family: var(--vscode-font-family); font-size: 0.78em; padding: 1px 3px;
-    height: 22px; border-radius: 3px; background: var(--vscode-dropdown-background);
-    color: var(--vscode-dropdown-foreground);
+  .bar .unitrow { display: flex; gap: 4px; margin-top: 3px; align-items: center; }
+  .bar .unitcell { display: flex; align-items: center; gap: 2px; flex: 1 1 0; min-width: 0; }
+  .bar .unitcell span { font-size: 0.72em; opacity: 0.75; flex: 0 0 auto; }
+  .bar .unitcell select {
+    flex: 1 1 auto; min-width: 0; font-family: var(--vscode-font-family); font-size: 0.74em;
+    padding: 1px 2px; height: 22px; border-radius: 3px;
+    background: var(--vscode-dropdown-background); color: var(--vscode-dropdown-foreground);
     border: 1px solid var(--vscode-dropdown-border, var(--vscode-panel-border));
   }
-  .bar .selects .units { flex: 1 1 auto; max-width: 55%; height: 22px; }
-  .bar .efforts { display: flex; gap: 4px; margin-top: 3px; align-items: center; }
+  .bar .effort-toggle {
+    flex: 0 0 auto; font-size: 0.62em; line-height: 1; padding: 2px 3px; cursor: pointer;
+    background: transparent; color: var(--vscode-foreground); border: none; border-radius: 2px;
+    opacity: 0.7;
+  }
+  .bar .effort-toggle:hover { opacity: 1; background: var(--vscode-toolbar-hoverBackground); }
+  .bar .effort-toggle.open { opacity: 1; }
+  .bar .effortrow { display: flex; gap: 4px; margin-top: 3px; align-items: center; }
   .bar .effort { display: flex; align-items: center; gap: 3px; flex: 1 1 0; min-width: 0; }
   .bar .effort span { font-size: 0.72em; opacity: 0.75; flex: 0 0 auto; }
   .bar .effort select {
@@ -155,11 +171,14 @@ const STYLES = `
   .bar .effort select:disabled { opacity: 0.45; }
   .bar .effort.unsupported span { text-decoration: line-through; opacity: 0.45; }
   .bar .footer { display: flex; gap: 4px; margin-top: 4px; align-items: center; }
+  .bar .notice { font-size: 0.78em; margin-top: 3px; color: var(--vscode-errorForeground); }
   .bar .footer .spacer { flex: 1 1 auto; }
   .iconbtn { font-family: var(--vscode-font-family); font-size: 0.78em;
              padding: 1px 8px; cursor: pointer; border-radius: 3px; line-height: 1.5;
              border: 1px solid var(--vscode-panel-border); background: transparent;
              color: var(--vscode-foreground); }
+  select.iconbtn { background: var(--vscode-dropdown-background);
+                   color: var(--vscode-dropdown-foreground); }
   .iconbtn:hover { background: var(--vscode-toolbar-hoverBackground); }
   .send { font-family: var(--vscode-font-family); font-size: 0.82em; font-weight: 600;
           padding: 3px 14px; cursor: pointer; border-radius: 3px; line-height: 1.5;
@@ -180,6 +199,7 @@ const SCRIPT = `
   let settingsBuilt = false;
   let submitPending = false;
   let acceptedSeqSeen = null;
+  let effortOpen = false;
 
   function esc(text) {
     return String(text == null ? "" : text)
@@ -360,35 +380,146 @@ const SCRIPT = `
     const input = $("input");
     const text = (input.value || "").trim();
     if (!text || submitPending) return;
-    const unitsEl = $("units");
-    const participants = Array.from(unitsEl.selectedOptions).map((o) => o.value);
     const effort = {};
     for (const key of ["melchior", "balthasar", "casper"]) {
       const el = $("effort-" + key);
       if (el) effort[key.toUpperCase()] = el.value;
     }
+    // Only units with a chosen model take part; an empty value means the user
+    // explicitly deselected that seat.
+    const models = {}, participants = [];
+    for (const key of ["melchior", "balthasar", "casper"]) {
+      const el = $("model-" + key);
+      const unit = key.toUpperCase();
+      const value = el ? el.value : "";
+      if (value) {
+        models[unit] = value;
+        participants.push(unit);
+      }
+    }
+    if (participants.length === 0) {
+      setNotice("参加するモデルを1つ以上選んでください（一覧が出ない場合は ⚙ 設定 でAPIキーを確認）。");
+      return;
+    }
+    setNotice("");
     submitPending = true;
     $("send").disabled = true;
+    const modeEl = $("mode");
     vscode.postMessage({
       command: "submit",
       topic: text,
-      mode: $("mode").value,
+      // Read the control's live value: S may lag behind the user's last pick.
+      mode: modeEl ? modeEl.value : (S ? S.defaults.mode : "consult"),
       participants: participants,
+      models: models,
       efforts: effort,
     });
     input.value = "";
   }
 
+  function setNotice(text) {
+    const el = $("notice");
+    if (!el) return;
+    el.textContent = text || "";
+    el.style.display = text ? "block" : "none";
+  }
+
+  function setMode(mode) {
+    if (!S) return;
+    S.defaults.mode = mode;
+    vscode.postMessage({ command: "defaults", mode: mode });
+  }
+
+  function renderModels() {
+    const models = (S.defaults.models) || {};
+    const current = (S.defaults.modelIds) || {};
+    const errors = (S.defaults.modelErrors) || {};
+    for (const key of ["melchior", "balthasar", "casper"]) {
+      const el = $("model-" + key);
+      if (!el) continue;
+      const unit = key.toUpperCase();
+      const list = models[unit] || [];
+      const selected = current[unit] || "";
+      const wanted = el.value || selected;
+      const label = el.parentElement.querySelector("span");
+      el.title = errors[unit] ? "一覧を取得できません: " + errors[unit] : "モデル";
+      if (label) label.textContent = errors[unit] ? unit[0] + "!" : unit[0];
+      el.innerHTML = "";
+
+      // "(不参加)" lets a unit be left out of the run explicitly.
+      const skip = document.createElement("option");
+      skip.value = "";
+      skip.textContent = "（不参加）";
+      el.appendChild(skip);
+
+      // "(設定値)" keeps the configured model usable even when the endpoint
+      // list is empty or the configured id is not in it.
+      const configured = (S.defaults.configuredModels || {})[unit] || "";
+      if (configured && !list.includes(configured)) {
+        const opt = document.createElement("option");
+        opt.value = configured;
+        opt.textContent = configured + "（設定値）";
+        // Only pre-select settings when the user has never chosen for this seat.
+        const explicit = Object.prototype.hasOwnProperty.call(
+          S.defaults.modelIds || {}, unit);
+        if (explicit && wanted === configured) opt.selected = true;
+        el.appendChild(opt);
+      }
+
+      const ids = list.slice();
+      if (wanted && !ids.includes(wanted) && wanted !== configured) {
+        ids.unshift(wanted);
+      }
+
+      for (const id of ids) {
+        const opt = document.createElement("option");
+        opt.value = id;
+        opt.textContent = id;
+        if (id === (document.activeElement === el ? wanted : selected)) opt.selected = true;
+        el.appendChild(opt);
+      }
+
+      // An explicitly empty selection means "不参加" and must stick.
+      const explicitlyEmpty = S.defaults.modelIds && S.defaults.modelIds[unit] === "";
+      if (explicitlyEmpty) {
+        el.value = "";
+      } else if (el.options.length === 1 && configured) {
+        el.value = configured;
+      }
+    }
+  }
+
   function initBar() {
     $("new-session").addEventListener("click", () => vscode.postMessage({ command: "newSession" }));
-    $("mode").addEventListener("change", () => vscode.postMessage({ command: "defaults", mode: $("mode").value }));
-    $("units").addEventListener("change", () => {
-      const selected = Array.from($("units").selectedOptions).map((o) => o.value);
-      if (selected.length > 0) {
-        vscode.postMessage({ command: "defaults", participants: selected });
-      }
+    $("mode").addEventListener("change", () => {
+      vscode.postMessage({ command: "defaults", mode: $("mode").value });
     });
     for (const key of ["melchior", "balthasar", "casper"]) {
+      const modelEl = $("model-" + key);
+      if (modelEl) {
+        modelEl.addEventListener("change", () => {
+          // Send all three seats including empty ("不参加") values: an empty
+          // value is a deliberate deselection and must survive re-rendering.
+          const models = {};
+          for (const other of ["melchior", "balthasar", "casper"]) {
+            const sel = $("model-" + other);
+            if (sel) models[other.toUpperCase()] = sel.value;
+          }
+          vscode.postMessage({ command: "defaults", models: models });
+        });
+      }
+      const toggle = document.querySelector('.effort-toggle[data-unit="' + key + '"]');
+      if (toggle) {
+        toggle.addEventListener("click", () => {
+          effortOpen = !effortOpen;
+          const row = $("effortrow");
+          if (row) row.style.display = effortOpen ? "flex" : "none";
+          document.querySelectorAll(".effort-toggle").forEach((b) => {
+            b.classList.toggle("open", effortOpen);
+            b.textContent = effortOpen ? "▼" : "▲";
+          });
+        });
+      }
       const el = $("effort-" + key);
       if (el) {
         el.addEventListener("change", () => {
@@ -439,6 +570,11 @@ const SCRIPT = `
         el.value = isSupported ? (efforts[key.toUpperCase()] || "default") : "default";
       }
     }
+    renderModels();
+    const modeEl = $("mode");
+    if (modeEl && document.activeElement !== modeEl) {
+      modeEl.value = S.defaults.mode;
+    }
     // Release the send lock once the extension accepted the submission.
     if (typeof next.acceptedSeq === "number" && next.acceptedSeq !== acceptedSeqSeen) {
       acceptedSeqSeen = next.acceptedSeq;
@@ -478,21 +614,25 @@ export function buildLiveHtml(): string {
       <button class="newbtn" id="new-session">＋ 新規セッション</button>
     </div>
     <textarea id="input" rows="2" placeholder="議題・コード・diff を入力（Ctrl+Enter で送信）"></textarea>
-    <div class="selects">
-      <select id="mode" title="モード">
-        <option value="consult">相談</option>
-        <option value="plan">立案</option>
-        <option value="review">審査</option>
-        <option value="veto">否決</option>
-      </select>
-      <select id="units" class="units" multiple title="参加AI（複数選択可）">
-        <option value="MELCHIOR">メルキオール</option>
-        <option value="BALTHASAR">バルタザール</option>
-        <option value="CASPER">カスパー</option>
-      </select>
+    <div class="unitrow">
+      <label class="unitcell" title="メルキオールのモデル">
+        <span>M</span>
+        <select id="model-melchior" data-unit="MELCHIOR"></select>
+        <button class="effort-toggle" data-unit="melchior" title="推論強度を選択">▲</button>
+      </label>
+      <label class="unitcell" title="バルタザールのモデル">
+        <span>B</span>
+        <select id="model-balthasar" data-unit="BALTHASAR"></select>
+        <button class="effort-toggle" data-unit="balthasar" title="推論強度を選択">▲</button>
+      </label>
+      <label class="unitcell" title="カスパーのモデル">
+        <span>C</span>
+        <select id="model-casper" data-unit="CASPER"></select>
+        <button class="effort-toggle" data-unit="casper" title="推論強度を選択">▲</button>
+      </label>
     </div>
-    <div class="efforts">
-      <label class="effort" title="メルキオールの推論強度（モデル固有の reasoning_effort）">
+    <div class="effortrow" id="effortrow" style="display:none">
+      <label class="effort" title="メルキオールの推論強度">
         <span>M</span>
         <select id="effort-melchior">
           <option value="default">既定</option>
@@ -503,7 +643,7 @@ export function buildLiveHtml(): string {
           <option value="max">Max</option>
         </select>
       </label>
-      <label class="effort" title="バルタザールの推論強度（モデル固有の reasoning_effort）">
+      <label class="effort" title="バルタザールの推論強度">
         <span>B</span>
         <select id="effort-balthasar">
           <option value="default">既定</option>
@@ -514,7 +654,7 @@ export function buildLiveHtml(): string {
           <option value="max">Max</option>
         </select>
       </label>
-      <label class="effort" title="カスパーの推論強度（モデル固有の reasoning_effort）">
+      <label class="effort" title="カスパーの推論強度">
         <span>C</span>
         <select id="effort-casper">
           <option value="default">既定</option>
@@ -527,11 +667,18 @@ export function buildLiveHtml(): string {
       </label>
     </div>
     <div class="footer">
+      <select class="iconbtn" id="mode" title="モード">
+        <option value="consult">相談</option>
+        <option value="plan">立案</option>
+        <option value="review">審査</option>
+        <option value="veto">否決</option>
+      </select>
       <button class="iconbtn" id="history" title="履歴">履歴</button>
       <button class="iconbtn" id="log" title="ログ">ログ</button>
       <span class="spacer"></span>
       <button class="send" id="send">送信 ▶</button>
     </div>
+    <div class="notice" id="notice" style="display:none"></div>
   </div>
 
   <script nonce="GUID_PLACEHOLDER">${SCRIPT}</script>

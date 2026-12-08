@@ -119,6 +119,11 @@
         "command": "magi.mcp.guide",
         "title": "MAGI: MCP導入ガイドを開く",
         "category": "MAGI"
+      },
+      {
+        "command": "magi.installSkill",
+        "title": "MAGI: SKILL.md をエージェントにインストール",
+        "category": "MAGI"
       }
     ],
     "keybindings": [

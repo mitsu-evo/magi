@@ -88,10 +88,14 @@ describe("buildLiveHtml", () => {
     expect(html).toContain('id="input"');
     expect(html).toContain('id="new-session"');
     expect(html).toContain('id="mode"');
-    expect(html).toContain('id="units"');
+    expect(html).toContain('id="model-melchior"');
+    expect(html).toContain('id="model-balthasar"');
+    expect(html).toContain('id="model-casper"');
     expect(html).toContain('id="effort-melchior"');
     expect(html).toContain('id="effort-balthasar"');
     expect(html).toContain('id="effort-casper"');
+    expect(html).toContain('id="effortrow"');
+    expect(html).toContain("effort-toggle");
     expect(html).toContain('id="send"');
     expect(html).toContain('id="settings"');
     expect(html).toContain("nonce-GUID_PLACEHOLDER");
@@ -113,5 +117,15 @@ describe("buildLiveHtml", () => {
     const html = buildLiveHtml();
     expect(html).toContain('data.type === "state"');
     expect(html).not.toContain("location.reload");
+  });
+
+  it("keeps a deselected seat deselected (empty value is meaningful)", () => {
+    const html = buildLiveHtml();
+    // The change handler sends empty values too, so "不参加" persists.
+    expect(html).toContain('models[other.toUpperCase()] = sel.value;');
+    expect(html).not.toContain("sel.value ?");
+    // A configured model missing from the endpoint list is still offered.
+    expect(html).toContain("（設定値）");
+    expect(html).toContain("（不参加）");
   });
 });

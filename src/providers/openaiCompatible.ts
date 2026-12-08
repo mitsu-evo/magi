@@ -195,8 +195,77 @@ export function toProviderEffort(effort: ReasoningEffort | undefined): string | 
   return PROVIDER_EFFORTS.has(effort) ? effort : undefined;
 }
 
-export async function chatCompletion(options: ChatCompletionOptions): Promise<ChatCompletionResult> {
+/**
+ * Fetches the model list from an OpenAI-compatible endpoint (GET /models).
+ *
+ * Returns [] rather than throwing when the endpoint is unreachable or the
+ * shape is unexpected: a missing model list must never break the UI, callers
+ * fall back to a manually entered model id.
+ */
+export async function listModels(options: {
+  baseUrl: string;
+  apiKey: string;
+  timeoutMs?: number;
+  extraHeaders?: Record<string, string>;
+  allowedHosts?: string[];
+}): Promise<string[]> {
   assertSecureBaseUrl(options.baseUrl, [
+    ...DEFAULT_ALLOWED_HOSTS,
+    ...(options.allowedHosts ?? []),
+  ]);
+  const url = `${options.baseUrl.replace(/\/+$/, "")}/models`;
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    ...Object.fromEntries(
+      Object.entries(options.extraHeaders ?? {}).filter(
+        ([key]) => !/^(authorization|content-length|host)$/i.test(key),
+      ),
+    ),
+  };
+  if (options.apiKey) {
+    headers.Authorization = `Bearer ${options.apiKey}`;
+  }
+  const response = await fetch(url, {
+    method: "GET",
+    redirect: "error",
+    headers,
+    signal: AbortSignal.timeout(options.timeoutMs ?? 15_000),
+  });
+  if (!response.ok) {
+    const body = await readResponseCapped(response, 4 * 1024).catch(() => "");
+    throw new Error(
+      `HTTP ${response.status} ${response.statusText}: ${sanitizeErrorBody(body, [options.apiKey]).slice(0, 200)}`,
+    );
+  }
+  const raw = await readResponseCapped(response, MAX_RESPONSE_BYTES);
+  let data: unknown;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    throw new Error("provider returned non-JSON model list");
+  }
+  const entries = Array.isArray(data)
+    ? data
+    : (data as { data?: unknown })?.data;
+  if (!Array.isArray(entries)) {
+    return [];
+  }
+  const ids: string[] = [];
+  for (const entry of entries) {
+    const id =
+      typeof entry === "string"
+        ? entry
+        : typeof (entry as { id?: unknown })?.id === "string"
+          ? ((entry as { id: string }).id)
+          : undefined;
+    if (id && !ids.includes(id)) {
+      ids.push(id);
+    }
+  }
+  return ids.sort();
+}
+
+export async function chatCompletion(options: ChatCompletionOptions): Promise<ChatCompletionResult> {  assertSecureBaseUrl(options.baseUrl, [
     ...DEFAULT_ALLOWED_HOSTS,
     ...(options.allowedHosts ?? []),
   ]);

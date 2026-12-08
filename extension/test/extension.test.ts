@@ -272,6 +272,7 @@ describe("activate", () => {
         "magi.mcp.startServer",
         "magi.mcp.stopServer",
         "magi.mcp.toggleTransport",
+        "magi.installSkill",
         "magi.openHistory",
         "magi.openLive",
         "magi.plan",
