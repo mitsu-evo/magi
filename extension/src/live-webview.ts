@@ -17,6 +17,18 @@ const STATE_ICON: Record<string, string> = {
 const STYLES = `
   body { font-family: var(--vscode-font-family); color: var(--vscode-foreground);
          padding: 10px 14px; }
+  .actions { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+  .actions button {
+    font-family: var(--vscode-font-family); font-size: 0.88em;
+    padding: 3px 10px; cursor: pointer; border-radius: 3px;
+    border: 1px solid var(--vscode-button-border, transparent);
+    background: var(--vscode-button-secondaryBackground);
+    color: var(--vscode-button-secondaryForeground);
+  }
+  .actions button.primary {
+    background: var(--vscode-button-background); color: var(--vscode-button-foreground);
+    font-weight: 600;
+  }
   h1 { font-size: 1.05em; margin: 0 0 2px; }
   .empty { opacity: 0.8; margin-top: 10px; }
   .topic { font-size: 0.92em; opacity: 0.9; margin: 2px 0 10px;
@@ -38,6 +50,12 @@ export function buildLiveHtml(): string {
     const vscode = acquireVsCodeApi();
     let current = null;
     const ICONS = ${JSON.stringify(STATE_ICON)};
+
+    document.querySelectorAll("button[data-command]").forEach((button) => {
+      button.addEventListener("click", () => {
+        vscode.postMessage({ command: "run", id: button.dataset.command });
+      });
+    });
 
     function render() {
       const container = document.getElementById("run");
@@ -91,6 +109,14 @@ export function buildLiveHtml(): string {
   <style>${STYLES}</style>
 </head>
 <body>
+  <div class="actions">
+    <button class="primary" data-command="magi.consult">相談</button>
+    <button data-command="magi.plan">立案</button>
+    <button data-command="magi.review">審査</button>
+    <button data-command="magi.veto">否決</button>
+    <button data-command="magi.openHistory">履歴</button>
+    <button data-command="magi.showOutput">ログ</button>
+  </div>
   <div id="run"></div>
   <script nonce="GUID_PLACEHOLDER">${script}</script>
 </body>

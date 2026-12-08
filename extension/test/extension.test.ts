@@ -610,6 +610,39 @@ describe("magi.openHistory command", () => {
   });
 });
 
+describe("sidebar live view", () => {
+  it("runs whitelisted commands from webview buttons and rejects others", async () => {
+    activateExtension();
+    const provider = state.viewProviders["magi.live"] as {
+      resolveWebviewView: (view: unknown) => Promise<void> | void;
+    };
+    const messageHandler = { fn: undefined as ((message: unknown) => Promise<void> | void) | undefined };
+    provider.resolveWebviewView({
+      visible: true,
+      webview: {
+        options: {},
+        html: "",
+        postMessage: async () => true,
+        onDidReceiveMessage(cb: (message: unknown) => Promise<void> | void) {
+          messageHandler.fn = cb;
+          return { dispose: () => {} } as never;
+        },
+      },
+      onDidDispose: () => ({ dispose: () => {} }) as never,
+      onDidChangeVisibility: () => ({ dispose: () => {} }) as never,
+      show: () => {},
+    });
+
+    expect(messageHandler.fn).toBeDefined();
+    await messageHandler.fn!({ command: "run", id: "magi.showOutput" });
+    expect(state.execCommands).toContainEqual({ id: "magi.showOutput", args: [] });
+
+    const before = state.execCommands.length;
+    await messageHandler.fn!({ command: "run", id: "workbench.action.terminal.new" });
+    expect(state.execCommands).toHaveLength(before);
+  });
+});
+
 describe("output options", () => {
   const allKeys = {
     "magi.melchior.apiKey": "k1",

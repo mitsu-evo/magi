@@ -86,9 +86,25 @@ export function activate(context: vscode.ExtensionContext): void {
           liveView = view;
           view.webview.options = { enableScripts: true };
           view.webview.html = applyNonce(buildLiveHtml(), generateNonce());
-          view.webview.onDidReceiveMessage(async (message: { command?: string }) => {
+          view.webview.onDidReceiveMessage(async (message: { command?: string; id?: string }) => {
             if (message.command === "requestState") {
               postLive();
+              return;
+            }
+            if (message.command === "run" && typeof message.id === "string") {
+              // Sidebar buttons can only fire MAGI's own commands — never
+              // arbitrary workbench commands from webview content.
+              const runnable = new Set([
+                "magi.consult",
+                "magi.plan",
+                "magi.review",
+                "magi.veto",
+                "magi.openHistory",
+                "magi.showOutput",
+              ]);
+              if (runnable.has(message.id)) {
+                await vscode.commands.executeCommand(message.id);
+              }
             }
           });
           view.onDidDispose(() => {

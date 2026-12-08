@@ -60,4 +60,11 @@ describe("buildLiveHtml", () => {
     expect(html).toContain('data.type === "state"');
     expect(html).toContain("nonce-GUID_PLACEHOLDER");
   });
+
+  it("renders command buttons for the sidebar toolbar", () => {
+    const html = buildLiveHtml();
+    for (const id of ["magi.consult", "magi.plan", "magi.review", "magi.veto", "magi.openHistory"]) {
+      expect(html).toContain(`data-command="${id}"`);
+    }
+  });
 });
