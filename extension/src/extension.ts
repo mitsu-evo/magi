@@ -16,7 +16,7 @@ import {
   magiVeto,
 } from "../../src/core/engine.js";
 import { SNIPPET_TARGETS, httpUrl, mcpSnippet } from "../../src/core/snippets.js";
-import { SECRET_KEYS, resolveUnitConfigs } from "./config.js";
+import { SECRET_KEYS, resolveUnitConfigs, resolveApiKeyForUrl } from "./config.js";
 import { renderConsult, renderPlan, renderReview, renderVeto } from "./markdown.js";
 import { applyNonce, buildGuideHtml } from "./guide-webview.js";
 import type { GuideSnippet } from "./guide-webview.js";
@@ -599,8 +599,9 @@ async function refreshModelLists(): Promise<boolean> {
   try {
     for (const unit of ["MELCHIOR", "BALTHASAR", "CASPER"] as const) {
       const lower = unit.toLowerCase();
-      // Resolve baseUrl and apiKey as a PAIR from one source. A key must never
-      // travel to a URL that came from a different (possibly default) source.
+      // SAFETY: a saved secret is only ever sent to the URL that was stored
+      // together with it in settings.json (same object, same edit). If the
+      // URL changed, the key is not sent at all — the user must re-enter it.
       let envConfig: { baseUrl: string; apiKey: string } | undefined;
       try {
         const loaded = loadUnitConfig(unit, { envFile: settings().get<string>("envFile") });
@@ -609,37 +610,46 @@ async function refreshModelLists(): Promise<boolean> {
         envConfig = undefined;
       }
       const settingsUrl = settings().get<string>(`${lower}.baseUrl`);
-      const settingsKey = settings().get<string>(`${lower}.apiKey`)?.trim();
+      const settingsKey = settings().get<string>(`${lower}.apiKey`);
       const secretKey = await secretStorage?.get(SECRET_KEYS[unit]);
+      // Same pairing rule as the deliberation path (single helper, so the
+      // sidebar list and an actual run can never disagree about which key
+      // may be used with which URL).
+      const pairing = resolveApiKeyForUrl({
+        unit,
+        settingsKey,
+        settingsUrl,
+        secretKey,
+        envKey: envConfig?.apiKey,
+        envUrl: envConfig?.baseUrl,
+      });
+      const baseUrl = pairing.baseUrl;
+      const apiKey = pairing.apiKey;
 
-      let baseUrl: string | undefined;
-      let apiKey: string | undefined;
-      const defaultUrl = DEFAULT_BASE_URL[unit];
-      const sameAsDefault = (url: string | undefined): boolean =>
-        !url || url.replace(/\/+$/, "") === defaultUrl.replace(/\/+$/, "");
-
-      if (settingsUrl || settingsKey) {
-        baseUrl = settingsUrl ?? defaultUrl;
-        // A SecretStorage key has no recorded endpoint; it may only be sent to
-        // the default URL (or a settings URL that equals it). Sending it to a
-        // custom URL the key was never registered for could leak the key.
-        apiKey =
-          settingsKey ||
-          (secretKey && sameAsDefault(baseUrl) ? secretKey : undefined) ||
-          (settingsUrl && envConfig?.baseUrl === baseUrl ? envConfig.apiKey : undefined);
-      } else if (secretKey) {
-        // SecretStorage key: only ever to the default endpoint.
-        baseUrl = defaultUrl;
-        apiKey = secretKey;
-      } else if (envConfig) {
-        // env key + env URL: a consistent pair.
-        baseUrl = envConfig.baseUrl;
-        apiKey = envConfig.apiKey;
+      if (!baseUrl) {
+        continue;
       }
-
-      if (!baseUrl || !apiKey) {
-        outputChannel?.appendLine(`[models] ${unit}: skipped (no key/URL pair)`);
-        modelErrors = { ...modelErrors, [unit]: "APIキーが未設定です（⚙ 設定で入力）" };
+      if (!apiKey) {
+        // Unauthenticated probe (many endpoints allow it); never guess a key.
+        try {
+          const ids = await listModels({ baseUrl, apiKey: "" });
+          if (ids.length > 0) {
+            modelLists = { ...modelLists, [unit]: ids };
+            const next = { ...modelErrors };
+            delete next[unit];
+            modelErrors = next;
+            changed = true;
+            continue;
+          }
+        } catch {
+          // fall through to the explanatory error below
+        }
+        modelErrors = {
+          ...modelErrors,
+          [unit]: settingsUrl && !settingsKey
+            ? "このURL用のAPIキーが未登録です（⚙ 設定でこのURLのAPIキーを入力してください）"
+            : "APIキーが未設定です（⚙ 設定で入力するか、MAGI: APIキーを設定 を実行）",
+        };
         changed = true;
         continue;
       }
@@ -966,10 +976,28 @@ async function saveSidebarSettings(
       continue;
     }
     if (entry.model !== undefined) {
-      await settings().update(`${unit}.model`, entry.model, vscode.ConfigurationTarget.Global);
+      // Empty means "clear": remove the override so the built-in default model
+      // is used again. A non-empty value is the newly picked model.
+      await settings().update(
+        `${unit}.model`,
+        entry.model.trim() ? entry.model.trim() : undefined,
+        vscode.ConfigurationTarget.Global,
+      );
     }
     if (entry.baseUrl !== undefined) {
-      await settings().update(`${unit}.baseUrl`, entry.baseUrl, vscode.ConfigurationTarget.Global);
+      const nextUrl = entry.baseUrl.trim();
+      const prevUrl = settings().get<string>(`${unit}.baseUrl`) ?? "";
+      const prevKey = settings().get<string>(`${unit}.apiKey`) ?? "";
+      const urlChanged =
+        prevUrl.trim().replace(/\/+$/, "") !== nextUrl.replace(/\/+$/, "");
+      // Order matters: remove the old key BEFORE the URL moves, so an
+      // interrupted save can only ever leave "no key", never a stale key
+      // pointing at a host it was not entered for.
+      if (prevKey && urlChanged && !entry.apiKey) {
+        await settings().update(`${unit}.apiKey`, undefined, vscode.ConfigurationTarget.Global);
+        outputChannel?.appendLine(`[live] ${unit}: URL changed, cleared the previously saved key`);
+      }
+      await settings().update(`${unit}.baseUrl`, nextUrl || undefined, vscode.ConfigurationTarget.Global);
     }
     // An explicit empty string clears the stored key; undefined (field left
     // untouched and empty) keeps whatever SecretStorage/.env provides.

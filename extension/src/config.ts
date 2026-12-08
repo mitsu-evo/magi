@@ -25,6 +25,48 @@ export const SECRET_KEYS: Record<UnitId, string> = {
   CASPER: "magi.casper.apiKey",
 };
 
+/** Normalises an endpoint URL for comparison (trailing slashes are noise). */
+export function sameUrl(a: string | undefined, b: string | undefined): boolean {
+  const norm = (value: string | undefined): string =>
+    (value ?? "").trim().replace(/\/+$/, "");
+  return Boolean(norm(a)) && norm(a) === norm(b);
+}
+
+/**
+ * The single key/URL pairing rule used by both the deliberation path and the
+ * sidebar's model-list fetch:
+ *   1. settings.json key → settings.json URL (or the built-in default)
+ *   2. .env.local key → .env.local URL
+ *   3. SecretStorage key → the built-in URL only (it records no endpoint)
+ *
+ * Returning undefined means "no key may be sent to this URL"; the caller must
+ * treat the unit as unconfigured rather than guessing.
+ */
+export function resolveApiKeyForUrl(input: {
+  unit: UnitId;
+  settingsKey?: string;
+  settingsUrl?: string;
+  secretKey?: string;
+  envKey?: string;
+  envUrl?: string;
+}): { apiKey?: string; baseUrl: string } {
+  const defaultUrl = DEFAULT_BASE_URL[input.unit];
+  // An empty/whitespace URL is "not set", not a target: "" would otherwise
+  // bypass the SecretStorage guard.
+  const settingsUrl = input.settingsUrl?.trim() || undefined;
+  const settingsKey = input.settingsKey?.trim();
+  if (settingsKey) {
+    return { apiKey: settingsKey, baseUrl: settingsUrl ?? defaultUrl };
+  }
+  if (input.secretKey && sameUrl(settingsUrl ?? defaultUrl, defaultUrl)) {
+    return { apiKey: input.secretKey, baseUrl: defaultUrl };
+  }
+  if (input.envKey) {
+    return { apiKey: input.envKey, baseUrl: input.envUrl?.trim() || defaultUrl };
+  }
+  return { baseUrl: settingsUrl ?? defaultUrl };
+}
+
 /**
  * Resolves per-unit config with the extension's precedence:
  *   settings.json (baseUrl/model/maxTokens) > SecretStorage (apiKey) >
@@ -54,10 +96,19 @@ export async function resolveUnitConfigs(
     }
 
     const secretKey = secrets ? await secrets.get(SECRET_KEYS[unit]) : undefined;
-    // Settings entry (plain text, explicitly opted in by the user) is the
-    // last resort before calling the unit unconfigured.
     const settingsKey = settings.get<string>(`${lower}.apiKey`);
-    const apiKey = secretKey ?? fromEnv?.apiKey ?? (settingsKey?.trim() ? settingsKey.trim() : undefined);
+    const settingsUrl = settings.get<string>(`${lower}.baseUrl`);
+    // One shared pairing rule (see resolveApiKeyForUrl): a key only ever goes
+    // to a URL it belongs to. Refusing means "unit is unconfigured".
+    const pairing = resolveApiKeyForUrl({
+      unit,
+      settingsKey,
+      settingsUrl,
+      secretKey,
+      envKey: fromEnv?.apiKey,
+      envUrl: fromEnv?.baseUrl,
+    });
+    const apiKey = pairing.apiKey;
     if (!apiKey) {
       missing.push(unit);
       continue;
@@ -66,8 +117,7 @@ export async function resolveUnitConfigs(
     const maxTokensSetting = settings.get<number>(`${lower}.maxTokens`);
     result[unit] = {
       apiKey,
-      baseUrl:
-        settings.get<string>(`${lower}.baseUrl`) ?? fromEnv?.baseUrl ?? DEFAULT_BASE_URL[unit],
+      baseUrl: pairing.baseUrl,
       model: settings.get<string>(`${lower}.model`) ?? fromEnv?.model ?? DEFAULT_MODEL[unit],
       maxTokens: maxTokensSetting ?? fromEnv?.maxTokens ?? DEFAULT_MAX_TOKENS,
     };

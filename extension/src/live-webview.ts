@@ -119,6 +119,11 @@ const STYLES = `
     border: 1px solid var(--vscode-input-border, var(--vscode-panel-border)); }
   .field .keyrow { display: flex; gap: 6px; align-items: stretch; }
   .field .keyrow input { flex: 1 1 auto; }
+  .field .modelrow { display: flex; flex-direction: column; gap: 4px; }
+  .field .modelrow select { width: 100%; font-family: var(--vscode-font-family); font-size: 0.9em;
+    padding: 4px 7px; border-radius: 3px;
+    background: var(--vscode-dropdown-background); color: var(--vscode-dropdown-foreground);
+    border: 1px solid var(--vscode-dropdown-border, var(--vscode-panel-border)); }
   .clear-key { font-family: var(--vscode-font-family); font-size: 0.82em; padding: 3px 8px;
     cursor: pointer; border-radius: 3px; background: transparent; color: var(--vscode-foreground);
     border: 1px solid var(--vscode-panel-border); white-space: nowrap; }
@@ -337,8 +342,14 @@ const SCRIPT = `
       for (const pair of units) {
         const key = pair[0];
         const label = pair[1];
+        // A select populated from the endpoint's GET /models, with a "custom"
+        // entry that reveals a text input for ids the list does not contain.
         html += '<div class="field"><label>' + esc(label) + ' — モデル</label>' +
-          '<input id="' + key + '-model" type="text" /></div>' +
+          '<div class="modelrow">' +
+          '<select id="' + key + '-model-select"></select>' +
+          '<input id="' + key + '-model" type="text" placeholder="モデルIDを入力" style="display:none" />' +
+          '</div>' +
+          '<div class="keysrc" id="' + key + '-modelsrc"></div></div>' +
           '<div class="field"><label>' + esc(label) + ' — URL</label>' +
           '<input id="' + key + '-url" type="text" /></div>' +
           '<div class="field"><label>' + esc(label) + ' — APIキー</label>' +
@@ -347,7 +358,9 @@ const SCRIPT = `
           '<div class="keysrc" id="' + key + '-src"></div></div>';
       }
       html += '<button class="save" id="save-settings">保存</button>' +
-        '<p class="note">APIキー欄を空のまま保存しても保存値は変わりません（変更するときだけ入力）。「削除」は settings.json の値を消します。<br>' +
+        '<p class="note">モデル一覧は接続先の <kbd>/models</kbd> から取得します（URL と APIキーを保存すると再取得）。' +
+        '一覧に無いモデルは「（手入力）」を選んで入力できます。<br>' +
+        'APIキー欄を空のまま保存しても保存値は変わりません（変更するときだけ入力）。「削除」は settings.json の値を消します。<br>' +
         '<strong>注意:</strong> settings.json の保存値は Settings Sync の対象になり得ます。端末外に同期したくない場合は ' +
         '<kbd>MAGI: APIキーを設定</kbd>（SecretStorage）を使ってください。</p></div>';
       box.innerHTML = html;
@@ -357,14 +370,33 @@ const SCRIPT = `
           vscode.postMessage({ command: "clearApiKey", unit: unit });
         });
       });
+      // "custom" mode shows the free-text input next to the select.
+      for (const pair of units) {
+        const key = pair[0];
+        const selectEl = $(key + "-model-select");
+        if (!selectEl) continue;
+        selectEl.addEventListener("change", () => {
+          const inputEl = $(key + "-model");
+          if (!inputEl) return;
+          const custom = selectEl.value === "__custom__";
+          inputEl.style.display = custom ? "block" : "none";
+          if (custom && !inputEl.value) inputEl.value = "";
+        });
+      }
       $("save-settings").addEventListener("click", () => {
         const entries = {};
         for (const key of ["melchior", "balthasar", "casper"]) {
+          const selectEl = $(key + "-model-select");
           const modelEl = $(key + "-model");
           const urlEl = $(key + "-url");
           const keyEl = $(key + "-key");
+          const picked = selectEl ? selectEl.value : "";
+          // Empty means "no model chosen"; only __custom__ reads the text box.
+          const model = picked === "__custom__"
+            ? (modelEl ? modelEl.value.trim() : "")
+            : picked;
           entries[key] = {
-            model: modelEl ? modelEl.value.trim() : "",
+            model: model,
             baseUrl: urlEl ? urlEl.value.trim() : "",
             apiKey: keyEl ? keyEl.value.trim() : "",
           };
@@ -374,10 +406,61 @@ const SCRIPT = `
     }
     for (const key of ["melchior", "balthasar", "casper"]) {
       const data = (S.settings && S.settings[key]) || { model: "", baseUrl: "", apiKeySet: false };
+      const unit = key.toUpperCase();
+      const selectEl = $(key + "-model-select");
       const modelEl = $(key + "-model");
       const urlEl = $(key + "-url");
       const keyEl = $(key + "-key");
-      if (modelEl && document.activeElement !== modelEl) modelEl.value = data.model || "";
+
+      if (selectEl) {
+        const list = ((S.defaults && S.defaults.models) || {})[unit] || [];
+        const errors = ((S.defaults && S.defaults.modelErrors) || {})[unit];
+        const configured = data.model || "";
+        const wanted = configured;
+        // Build: endpoint models, the configured value, and a custom entry.
+        const ids = list.slice();
+        if (wanted && !ids.includes(wanted)) {
+          ids.unshift(wanted);
+        }
+        if (document.activeElement !== selectEl) {
+          selectEl.innerHTML = "";
+          // Explicit "not selected" entry: never auto-pick a model on save.
+          const none = document.createElement("option");
+          none.value = "";
+          none.textContent = "（未選択＝既定モデル）";
+          if (!configured) none.selected = true;
+          selectEl.appendChild(none);
+          for (const id of ids) {
+            const opt = document.createElement("option");
+            opt.value = id;
+            opt.textContent = id + (list.includes(id) ? "" : "（設定値）");
+            if (id === wanted) opt.selected = true;
+            selectEl.appendChild(opt);
+          }
+          const custom = document.createElement("option");
+          custom.value = "__custom__";
+          custom.textContent = "（手入力）";
+          selectEl.appendChild(custom);
+        }
+        const isCustom = selectEl.value === "__custom__";
+        if (modelEl) {
+          modelEl.style.display = isCustom ? "block" : "none";
+          if (isCustom && document.activeElement !== modelEl) {
+            modelEl.value = configured;
+          }
+        }
+        const srcEl = $(key + "-modelsrc");
+        if (srcEl) {
+          srcEl.textContent = errors
+            ? "一覧を取得できません: " + errors
+            : list.length > 0
+              ? list.length + " 件のモデルを取得"
+              : "一覧が空です（URL と APIキーを確認して保存してください）";
+        }
+      } else if (modelEl && document.activeElement !== modelEl) {
+        modelEl.value = data.model || "";
+      }
+
       if (urlEl && document.activeElement !== urlEl) urlEl.value = data.baseUrl || "";
       if (keyEl) {
         // Never receive the secret: only its presence.

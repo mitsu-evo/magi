@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { resolveUnitConfigs, SECRET_KEYS } from "../src/config.js";
+import { resolveApiKeyForUrl, resolveUnitConfigs, SECRET_KEYS } from "../src/config.js";
 import type { SettingsReader } from "../src/config.js";
 import { DEFAULT_MODEL } from "../../src/core/config.js";
 
@@ -120,5 +120,76 @@ describe("resolveUnitConfigs", () => {
     await expect(
       resolveUnitConfigs(reader({ envFile: MISSING_ENV_FILE }), undefined),
     ).rejects.toThrowError(/APIキーが未設定/);
+  });
+
+  it("never sends a SecretStorage key to a custom URL it was not stored for", async () => {
+    const secrets = secretStore({
+      [SECRET_KEYS.MELCHIOR]: "secret-key",
+      [SECRET_KEYS.BALTHASAR]: "k2",
+      [SECRET_KEYS.CASPER]: "k3",
+    });
+    // A custom URL with only a SecretStorage key: refused (the key has no
+    // recorded endpoint, so it may not travel to an unpaired host).
+    await expect(
+      resolveUnitConfigs(
+        reader({
+          envFile: MISSING_ENV_FILE,
+          "melchior.baseUrl": "https://other.example.test/v1",
+        }),
+        secrets,
+      ),
+    ).rejects.toThrowError(/APIキーが未設定/);
+    // The built-in endpoint is always allowed for a SecretStorage key.
+    const config = await resolveUnitConfigs(reader({ envFile: MISSING_ENV_FILE }), secrets);
+    expect(config.MELCHIOR.apiKey).toBe("secret-key");
+  });
+});
+
+describe("resolveApiKeyForUrl (shared pairing rule)", () => {
+  it("sends a settings key to the settings URL", () => {
+    const result = resolveApiKeyForUrl({
+      unit: "MELCHIOR",
+      settingsKey: "s-key",
+      settingsUrl: "https://custom.example.test/v1",
+    });
+    expect(result).toEqual({ apiKey: "s-key", baseUrl: "https://custom.example.test/v1" });
+  });
+
+  it("refuses a SecretStorage key for a custom URL but allows the default", () => {
+    expect(
+      resolveApiKeyForUrl({
+        unit: "MELCHIOR",
+        secretKey: "secret",
+        settingsUrl: "https://custom.example.test/v1",
+      }).apiKey,
+    ).toBeUndefined();
+    const withDefault = resolveApiKeyForUrl({ unit: "MELCHIOR", secretKey: "secret" });
+    expect(withDefault.apiKey).toBe("secret");
+    expect(withDefault.baseUrl).toBe("https://opencode.ai/inference/openai/v1");
+  });
+
+  it("keeps an env key with the env URL", () => {
+    expect(
+      resolveApiKeyForUrl({
+        unit: "CASPER",
+        envKey: "env-key",
+        envUrl: "https://env.example.test/v1",
+      }),
+    ).toEqual({ apiKey: "env-key", baseUrl: "https://env.example.test/v1" });
+  });
+
+  it("returns no key when nothing matches the URL", () => {
+    const result = resolveApiKeyForUrl({
+      unit: "CASPER",
+      settingsUrl: "https://custom.example.test/v1",
+    });
+    expect(result.apiKey).toBeUndefined();
+    expect(result.baseUrl).toBe("https://custom.example.test/v1");
+  });
+
+  it("treats an empty settings URL as unset (SecretStorage guard intact)", () => {
+    const result = resolveApiKeyForUrl({ unit: "MELCHIOR", secretKey: "secret", settingsUrl: "  " });
+    expect(result.apiKey).toBe("secret");
+    expect(result.baseUrl).toBe("https://opencode.ai/inference/openai/v1");
   });
 });

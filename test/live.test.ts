@@ -104,6 +104,7 @@ describe("buildLiveHtml", () => {
   it("renders the settings form with model/url/apiKey fields and never secrets", () => {
     const html = buildLiveHtml();
     expect(html).toContain('"-model"');
+    expect(html).toContain('"-model-select"');
     expect(html).toContain('"-url"');
     expect(html).toContain('"-key"');
     expect(html).toContain('type="password"');
@@ -111,6 +112,15 @@ describe("buildLiveHtml", () => {
     expect(html).toContain("saveSettings");
     // The shell must not carry any secret placeholder values.
     expect(html).not.toMatch(/apiKey"\s*:\s*"[^"]+"/);
+  });
+
+  it("populates the settings model select from the fetched list", () => {
+    const html = buildLiveHtml();
+    // The picker is built from defaults.models and keeps a custom entry.
+    expect(html).toContain("defaults.models");
+    expect(html).toContain("（手入力）");
+    expect(html).toContain("__custom__");
+    expect(html).toContain("（設定値）");
   });
 
   it("patches state via postMessage instead of reloading the page", () => {
