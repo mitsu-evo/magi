@@ -79,6 +79,11 @@
         "command": "magi.mcp.copyConfig",
         "title": "MAGI: MCP設定スニペットをコピー",
         "category": "MAGI"
+      },
+      {
+        "command": "magi.mcp.guide",
+        "title": "MAGI: MCP導入ガイドを開く",
+        "category": "MAGI"
       }
     ],
     "keybindings": [

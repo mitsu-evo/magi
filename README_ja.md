@@ -223,6 +223,7 @@ OpenCodeの設定ファイル変更はライブ反映です。新しいサーバ
 | `MAGI: MCPトランスポートを切替` | `magi.mcp.transport` を切替（stdio ↔ http）。httpならサーバー起動を提案、stdioへ戻すなら停止を提案 |
 | `MAGI: MCP HTTPサーバーを起動 / 停止` | `node dist/mcp/server.js --transport http` を子プロセスとして管理。稼働中はステータスバーが `📡 MAGI http` に変わる |
 | `MAGI: MCP設定スニペットをコピー` | 貼り付け先を選択（OpenCode / Claude Desktop / Claude Code / Codex / HTTP URL）— 現在のトランスポートに応じた設定をクリップボードへコピー。設置先のJSONにそのまま貼り付け可能 |
+| `MAGI: MCP導入ガイドを開く` | 全ハーネス分の設定スニペットを一覧表示する設定風パネル。トランスポート切替ボタンと、ブロックごとのコピー button付き |
 
 関連設定: `magi.mcp.transport`、`magi.mcp.host`、`magi.mcp.port`、
 `magi.mcp.serverPath`（既定は `<repo>/dist/mcp/server.js`）。

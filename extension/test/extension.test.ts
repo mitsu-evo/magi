@@ -182,6 +182,7 @@ describe("activate", () => {
         "magi.importEnvFile",
         "magi.menu",
         "magi.mcp.copyConfig",
+        "magi.mcp.guide",
         "magi.mcp.startServer",
         "magi.mcp.stopServer",
         "magi.mcp.toggleTransport",

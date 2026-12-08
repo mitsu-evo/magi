@@ -6,7 +6,6 @@ import * as vscode from "vscode";
 import { defaultEnvFile } from "../../src/core/config.js";
 import { DEFAULT_TIMEOUT_MS } from "../../src/core/engine.js";
 import { loadEnvFileInto } from "../../src/core/envfile.js";
-import { SNIPPET_TARGETS, mcpSnippet } from "../../src/core/snippets.js";
 import { UNITS } from "../../src/core/types.js";
 import type { UnitConfig, UnitId } from "../../src/core/types.js";
 import {
@@ -15,8 +14,11 @@ import {
   magiReview,
   magiVeto,
 } from "../../src/core/engine.js";
+import { SNIPPET_TARGETS, httpUrl, mcpSnippet } from "../../src/core/snippets.js";
 import { SECRET_KEYS, resolveUnitConfigs } from "./config.js";
 import { renderConsult, renderPlan, renderReview, renderVeto } from "./markdown.js";
+import { applyNonce, buildGuideHtml } from "./guide-webview.js";
+import type { GuideSnippet } from "./guide-webview.js";
 
 const UNIT_LABEL: Record<UnitId, string> = {
   MELCHIOR: "MELCHIOR-1 (科学者)",
@@ -63,6 +65,7 @@ export function activate(context: vscode.ExtensionContext): void {
   register("magi.mcp.startServer", () => runStartServer());
   register("magi.mcp.stopServer", async () => runStopServer());
   register("magi.mcp.copyConfig", () => runCopyConfig());
+  register("magi.mcp.guide", () => runGuide());
 
   // Status bar entry point (click -> command menu). Not in the palette.
   const statusItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
@@ -88,6 +91,7 @@ export function activate(context: vscode.ExtensionContext): void {
           { label: "$(play) MCP HTTPサーバーを起動", command: "magi.mcp.startServer" },
           { label: "$(debug-stop) MCP HTTPサーバーを停止", command: "magi.mcp.stopServer" },
           { label: "$(clippy) MCP設定スニペットをコピー", command: "magi.mcp.copyConfig" },
+          { label: "$(book) MCP導入ガイドを開く", command: "magi.mcp.guide" },
         ],
         { placeHolder: "MAGIコマンドを選択" },
       );
@@ -659,4 +663,83 @@ async function runCopyConfig(): Promise<void> {
   await vscode.window.showInformationMessage(
     `MAGI: ${transport} 用の設定をクリップボードにコピーしました（${choice.label}）。設置先のJSONに貼り付けてください。`,
   );
+}
+
+// ---------------------------------------------------------------------------
+// Guide webview: settings-style UI with copy buttons for every harness
+// ---------------------------------------------------------------------------
+
+let guidePanel: vscode.WebviewPanel | undefined;
+
+function guideSnippets(): GuideSnippet[] {
+  const transport = mcpTransport();
+  const serverPath = mcpServerPath();
+  const host = settings().get<string>("mcp.host") || "127.0.0.1";
+  const port = settings().get<number>("mcp.port") ?? 8765;
+  return SNIPPET_TARGETS.map((target) => ({
+    id: target.id,
+    label: target.label,
+    code: mcpSnippet(target.id, { transport, serverPath, host, port }),
+  }));
+}
+
+function guideHtml(nonce: string): string {
+  const transport = mcpTransport();
+  return applyNonce(
+    buildGuideHtml({
+      transport,
+      snippets: guideSnippets(),
+      httpUrl: transport === "http" ? mcpUrl() : undefined,
+      serverCommand: `node ${mcpServerPath()} --transport http --host ${
+        settings().get<string>("mcp.host") || "127.0.0.1"
+      } --port ${settings().get<number>("mcp.port") ?? 8765}`,
+    }),
+    nonce,
+  );
+}
+
+function postGuideState(panel: vscode.WebviewPanel): void {
+  panel.webview.html = guideHtml(generateNonce());
+}
+
+function generateNonce(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function runGuide(): Promise<void> {
+  if (guidePanel) {
+    guidePanel.reveal();
+    postGuideState(guidePanel);
+    return;
+  }
+  const panel = vscode.window.createWebviewPanel(
+    "magi.guide",
+    "MAGI — MCP導入ガイド",
+    vscode.ViewColumn.Active,
+    { enableScripts: true, retainContextWhenHidden: false },
+  );
+  guidePanel = panel;
+  postGuideState(panel);
+
+  panel.webview.onDidReceiveMessage(
+    async (message: { command?: string; text?: string; transport?: string }) => {
+      if (message.command === "copy" && typeof message.text === "string") {
+        await vscode.env.clipboard.writeText(message.text);
+        await vscode.window.showInformationMessage("MAGI: 設定をクリップボードにコピーしました。");
+        return;
+      }
+      if (message.command === "setTransport" && (message.transport === "stdio" || message.transport === "http")) {
+        await settings().update("mcp.transport", message.transport, vscode.ConfigurationTarget.Global);
+        outputChannel?.appendLine(`[mcp] transport -> ${message.transport} (guide)`);
+        updateMcpStatus();
+        postGuideState(panel);
+      }
+    },
+  );
+
+  panel.onDidDispose(() => {
+    guidePanel = undefined;
+  });
 }

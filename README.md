@@ -230,6 +230,7 @@ Code extension's SecretStorage import.
 | `MAGI: MCPトランスポートを切替` | Flips `magi.mcp.transport` (stdio ↔ http); offers to start/stop the HTTP server accordingly |
 | `MAGI: MCP HTTPサーバーを起動 / 停止` | Runs `node dist/mcp/server.js --transport http` as a managed child process; the status bar shows `📡 MAGI http` while it runs |
 | `MAGI: MCP設定スニペットをコピー` | Pick a destination (OpenCode / Claude Desktop / Claude Code / Codex / HTTP URL) — the matching config snippet for the current transport is copied to the clipboard, ready to paste into the target JSON |
+| `MAGI: MCP導入ガイドを開く` | Opens a settings-style panel showing **all harness snippets at once**, with a transport toggle and a copy button per block |
 
 Related settings: `magi.mcp.transport`, `magi.mcp.host`, `magi.mcp.port`,
 `magi.mcp.serverPath` (defaults to `<repo>/dist/mcp/server.js`).
