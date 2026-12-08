@@ -123,11 +123,19 @@ APIキーは `magi.<unit>.apiKey` として SecretStorage に保存します
 | 仕組み | 内容 |
 |---|---|
 | veto fail-safe | 第二席が応答不能・解析不能なら **REJECT** に倒す（fail-open防止） |
+| **JSON強制** | `response_format: {type:"json_object"}` を既定で送信（3プロバイダとも受理を実測）＋ 非JSON応答は**1回だけ自動リトライ** |
+| **JSON修復** | コードフェンス除去 → バランス走査で候補抽出 → 切り詰めJSONの閉じ補修（`repaired`フラグ付き） |
+| **スキーマ正規化** | `findings` の欠落・型揺れ・`overall` 欠落を補正し、未定義表示を排除 |
+| 自動圧縮 | 60,000文字超のsubjectは45,000文字予算に自動圧縮（見出し・セキュリティ関連コードを優先保持） |
 | 空本文の失敗化 | 本文が空の応答は成功扱いにしない |
-| maxTokensクランプ | 席ごとの上限へクランプ、推論モデルには最低予算を確保 |
-| https強制 | `http://` は loopback のみ許可 |
-| 送信先の可視化 | 進捗と確認UIに実効ホストを表示 |
-| キー保護 | SecretStorage、エラー本文のマスク、上書き時のみ確認 |
+| maxTokensクランプ | 推論モデルは128Kへ、絶対上限は1M |
+| https強制 + allowlist | `http://` は loopback のみ、未知ホストは603拒否 |
+| リダイレクト禁止 | `redirect: "error"` でhttps降格を防止 |
+| Host/Origin検証 | DNS rebinding とブラウザ由来リクエストを拒否 |
+| 入力上限 | ボディ2MB、subject 60K / topic 8K / context 20K |
+| 同時実行制限 | 4件まで、超過は503 |
+| エラー一般化 | クライアントにはコードのみ、詳細はマスクしてログ |
+| キー保護 | SecretStorage、既知キー値の直接置換マスク、上書き時のみ確認 |
 | ヘッダ最小化 | OpenCode用ヘッダは `opencode.ai` 宛だけに送る |
 | MCP HTTP認証 | 非ループバック時はBearerトークン必須 |
 

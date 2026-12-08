@@ -138,8 +138,10 @@ describe("magiVeto fail-safe (MAGI review finding #1)", () => {
   });
 
   it("rejects when BALTHASAR replies with unparseable text", async () => {
-    stubFetch((_call, index) => {
-      if (index === 1) {
+    // Route by endpoint: BALTHASAR's Go endpoint always answers in prose
+    // (both the first attempt and the JSON-only retry).
+    stubFetch((call) => {
+      if (String(call.url).includes("/inference/go/")) {
         return chatResponse("素の文章で、解析不能");
       }
       return chatResponse({ vote: "APPROVE", reason: "ok" });
@@ -249,7 +251,12 @@ describe("magiReview", () => {
   });
 
   it("treats unparseable replies as unit failures (finding #6)", async () => {
-    stubFetch((_call, index) => (index === 1 ? chatResponse("素の文章") : chatResponse({ findings: [{}], overall: "issues" })));
+    // BALTHASAR's endpoint always answers in prose, including on the retry.
+    stubFetch((call) =>
+      String(call.url).includes("/inference/go/")
+        ? chatResponse("素の文章")
+        : chatResponse({ findings: [{}], overall: "issues" }),
+    );
     const result = await magiReview(fakeConfigs(), "対象");
     expect(result.overall).toBe("issues");
     expect(result.totalFindings).toBe(2); // MELCHIOR + CASPER each contributed 1 finding

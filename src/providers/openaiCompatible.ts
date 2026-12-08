@@ -27,6 +27,8 @@ export interface ChatCompletionOptions {
   extraHeaders?: Record<string, string>;
   /** Additional trusted hosts on top of DEFAULT_ALLOWED_HOSTS. */
   allowedHosts?: string[];
+  /** Request `response_format: {type:"json_object"}` from the provider. */
+  jsonMode?: boolean;
 }
 
 export interface ChatCompletionResult {
@@ -174,6 +176,7 @@ export async function chatCompletion(options: ChatCompletionOptions): Promise<Ch
         { role: "system", content: options.system },
         { role: "user", content: options.user },
       ],
+      ...(options.jsonMode ? { response_format: { type: "json_object" } } : {}),
     }),
     signal: AbortSignal.timeout(options.timeoutMs),
   });

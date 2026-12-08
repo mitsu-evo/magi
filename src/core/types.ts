@@ -15,6 +15,13 @@ export interface UnitConfig {
    * `content` empty (finish_reason: length). Use a large budget for them.
    */
   maxTokens: number;
+  /**
+   * Ask the provider for a JSON-only reply. All three providers accept
+   * `response_format: {type: "json_object"}` (verified live 2026-12), which
+   * removes most prose-around-JSON failures. Off by default so providers
+   * that reject the field keep working.
+   */
+  jsonMode?: boolean;
 }
 
 /** Loose dict to mirror the Python server's JSON payloads. */

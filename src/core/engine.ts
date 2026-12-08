@@ -8,8 +8,8 @@ import type {
   VetoResult,
 } from "./types.js";
 import { PLAN_LETTERS, UNITS } from "./types.js";
-import { extractFirstJsonObject } from "./json.js";
-import { aggregateReview } from "./review.js";
+import { extractFirstJsonObject, parseModelJson } from "./json.js";
+import { aggregateReview, normalizeReviewResult } from "./review.js";
 import { VOTE_VALUES, vetoDecision, Votes } from "./veto.js";
 import type { UnitVote, VoteValue } from "./veto.js";
 import {
@@ -38,6 +38,41 @@ function timeoutFor(options: MagiCallOptions | undefined): number {
 
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
+}
+
+/**
+ * Calls a unit and insists on JSON.
+ *
+ * Some models answer in prose or stop mid-object. When the first reply does
+ * not parse, one retry is made with a terse repair instruction appended to
+ * the system prompt (cheap: no extra context is resent beyond the original
+ * messages). Repaired output is flagged so callers can note it.
+ */
+async function callUnitJson(
+  unit: UnitId,
+  config: UnitConfig,
+  systemExtra: string,
+  userMessage: string,
+  timeoutMs: number,
+  allowedHosts: string[],
+): Promise<{ json: Record<string, unknown> | null; repaired: boolean; raw: string }> {
+  const first = await callUnit(unit, config, systemExtra, userMessage, timeoutMs, allowedHosts);
+  const parsed = parseModelJson(first);
+  if (parsed) {
+    return { json: parsed.value, repaired: parsed.repaired, raw: first };
+  }
+  const retryInstruction =
+    "\n\n前回の応答はJSONとして解釈できなかった。今回はJSONオブジェクトを1つだけ、説明も記号の装飾もなしで出力すること。";
+  const second = await callUnit(
+    unit,
+    config,
+    systemExtra + retryInstruction,
+    userMessage,
+    timeoutMs,
+    allowedHosts,
+  );
+  const retried = parseModelJson(second);
+  return { json: retried?.value ?? null, repaired: retried?.repaired ?? false, raw: second };
 }
 
 async function callUnit(
@@ -70,6 +105,7 @@ async function callUnit(
     timeoutMs,
     extraHeaders,
     allowedHosts,
+    jsonMode: config.jsonMode,
   });
   return completion.content;
 }
@@ -99,7 +135,7 @@ export async function magiConsult(
 
   const settled = await Promise.allSettled(
     UNITS.map((unit) =>
-      callUnit(
+      callUnitJson(
         unit,
         configs[unit],
         CONSULT_SYSTEM_EXTRA,
@@ -116,8 +152,11 @@ export async function magiConsult(
     if (run.status !== "fulfilled") {
       return { unit, model, result: { analysis: `(呼び出しに失敗: ${errorMessage(run.reason)})` } };
     }
-    const parsed = extractFirstJsonObject(run.value);
-    return { unit, model, result: parsed ?? { analysis: run.value.trim() } };
+    return {
+      unit,
+      model,
+      result: run.value.json ?? { analysis: run.value.raw.trim() },
+    };
   });
 
   let synthesis: MagiDict;
@@ -157,7 +196,7 @@ export async function magiPlan(
 
   const settled = await Promise.allSettled(
     UNITS.map((unit) =>
-      callUnit(
+      callUnitJson(
         unit,
         configs[unit],
         PLAN_SYSTEM_EXTRA,
@@ -174,8 +213,11 @@ export async function magiPlan(
     if (run.status !== "fulfilled") {
       return { plan: letter, unit, summary: "", error: errorMessage(run.reason) };
     }
-    const parsed = extractFirstJsonObject(run.value);
-    return { plan: letter, ...(parsed ?? { summary: run.value.trim() }), unit };
+    return {
+      plan: letter,
+      ...(run.value.json ?? { summary: run.value.raw.trim() }),
+      unit,
+    };
   });
 
   return { mode: "plan", plans };
@@ -197,7 +239,7 @@ export async function magiReview(
 
   const settled = await Promise.allSettled(
     UNITS.map((unit) =>
-      callUnit(
+      callUnitJson(
         unit,
         configs[unit],
         REVIEW_SYSTEM_EXTRA,
@@ -218,8 +260,7 @@ export async function magiReview(
         result: { findings: [], overall: "ok", error: errorMessage(run.reason) },
       };
     }
-    const parsed = extractFirstJsonObject(run.value);
-    if (!parsed) {
+    if (!run.value.json) {
       // Fail-safe (finding #6): an unparseable reply means the unit could
       // not review — surface it instead of pretending the unit said "ok".
       return {
@@ -228,7 +269,7 @@ export async function magiReview(
         result: { findings: [], overall: "ok", error: "(応答を解析できず: JSON以外)" },
       };
     }
-    return { unit, model, result: parsed };
+    return { unit, model, result: normalizeReviewResult(run.value.json) };
   });
 
   const aggregate = aggregateReview(units);
@@ -262,7 +303,7 @@ export async function magiVeto(
 
   const settled = await Promise.allSettled(
     UNITS.map((unit) =>
-      callUnit(
+      callUnitJson(
         unit,
         configs[unit],
         VETO_SYSTEM_EXTRA,
@@ -281,7 +322,10 @@ export async function magiVeto(
   return { mode: "veto", verdict: vetoDecision(votes), votes };
 }
 
-function normalizeUnitVote(unit: UnitId, run: PromiseSettledResult<string>): UnitVote {
+function normalizeUnitVote(
+  unit: UnitId,
+  run: PromiseSettledResult<{ json: Record<string, unknown> | null; raw: string }>,
+): UnitVote {
   const failSafe = unit === "BALTHASAR";
 
   if (run.status !== "fulfilled") {
@@ -291,20 +335,19 @@ function normalizeUnitVote(unit: UnitId, run: PromiseSettledResult<string>): Uni
       : { vote: "ABSTAIN", reason: `(呼び出しに失敗: ${message})` };
   }
 
-  const parsed = extractFirstJsonObject(run.value);
-  const raw = parsed?.vote;
+  const raw = run.value.json?.vote;
   const valid: VoteValue | undefined =
     typeof raw === "string" && (VOTE_VALUES as readonly string[]).includes(raw)
       ? (raw as VoteValue)
       : undefined;
 
   if (!valid) {
-    const snippet = run.value.trim().slice(0, 80);
+    const snippet = run.value.raw.trim().slice(0, 80);
     return failSafe
       ? { vote: "REJECT", reason: `fail-safe否決（応答を解析できず）: ${snippet}` }
       : { vote: "ABSTAIN", reason: "(応答を解析できず)" };
   }
 
-  const reason = parsed && typeof parsed.reason === "string" ? parsed.reason : "";
+  const reason = typeof run.value.json?.reason === "string" ? run.value.json.reason : "";
   return { vote: valid, reason };
 }

@@ -23,12 +23,13 @@ const extractCases: Array<[string, string, Record<string, unknown> | null]> = [
   ["object in prose", '前置き。\n{"analysis": "本文"}\n以上。', { analysis: "本文" }],
   ["nested object", 'x {"a": {"b": 1}} y', { a: { b: 1 } }],
   ["brace inside string", '{"a": "}"}', { a: "}" }],
-  ["truncated no closing brace", '{"plan_name": "P", "summary": "切れ', null],
-  ["truncated broken json", '{"a": [1, 2', null],
-  ["parse failure with braces", 'text { "a": 1 } } more', null],
+  // Truncated output is now repaired rather than dropped.
+  ["truncated no closing brace", '{"plan_name": "P", "summary": "切れ', { plan_name: "P" }],
+  ["truncated broken json", '{"a": [1, 2', { a: [1, 2] }],
+  ["trailing junk after an object", 'text { "a": 1 } } more', { a: 1 }],
   ["array is not an object", "[1, 2, 3]", null],
   ["no braces", "no braces at all", null],
-  ["inverted braces", "} {", null],
+  ["inverted braces", "} {", {}],
   ["empty", "", null],
   [
     "multiline",

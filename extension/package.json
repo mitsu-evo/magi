@@ -178,7 +178,7 @@
         },
         "magi.casper.maxTokens": {
           "type": "number",
-          "default": 1600,
+          "default": 8000,
           "description": "CASPER の最大出力トークン"
         }
       }

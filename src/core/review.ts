@@ -6,12 +6,39 @@ export interface ReviewAggregate {
 }
 
 /**
- * Mirror of the aggregation in server.py magi_review:
- *   all_findings = [f for r in reviews for f in r["result"].get("findings", [])]
- *   critical = any(r["result"].get("overall") == "critical" for r in reviews)
- *   overall = "critical" if critical else ("issues" if all_findings else "ok")
- * A non-array `findings` contributes nothing (Python would iterate it, but
- * that only happens on malformed model output; we normalize to 0).
+ * Normalises a review reply into the expected shape so a model that omits a
+ * field still contributes its findings (instead of showing as undefined).
+ */
+export function normalizeReviewResult(
+  json: Record<string, unknown>,
+  fallbackOverall: "ok" | "issues" | "critical" = "ok",
+): Record<string, unknown> {
+  const rawFindings = Array.isArray(json.findings)
+    ? json.findings
+    : typeof json.findings === "string"
+      ? [json.findings]
+      : [];
+  const findings = rawFindings
+    .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object")
+    .map((item) => ({
+      severity: ["high", "medium", "low"].includes(String(item.severity))
+        ? String(item.severity)
+        : "medium",
+      title: typeof item.title === "string" && item.title.trim() ? item.title : "(無題の指摘)",
+      detail: typeof item.detail === "string" ? item.detail : "",
+      suggestion: typeof item.suggestion === "string" ? item.suggestion : "",
+    }));
+  const declared = String(json.overall ?? "");
+  const overall = ["ok", "issues", "critical"].includes(declared)
+    ? declared
+    : findings.length > 0
+      ? "issues"
+      : fallbackOverall;
+  return { ...json, findings, overall };
+}
+/**
+ * Aggregates per-unit reviews: any `critical` dominates, otherwise any
+ * finding yields `issues`, otherwise `ok`. Non-array findings are ignored.
  */
 export function aggregateReview(units: Array<{ result: MagiDict }>): ReviewAggregate {
   const allFindings: unknown[] = [];

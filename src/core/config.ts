@@ -14,7 +14,7 @@ export const DEFAULT_MODEL: Record<UnitId, string> = {
   CASPER: "z-ai/glm-5.3-flash",
 };
 
-/** Same default the Python server used for consult/plan/veto. */
+/** Same default used when a unit has no explicit budget. */
 export const DEFAULT_MAX_TOKENS = 1600;
 
 /**
@@ -90,15 +90,22 @@ export function loadUnitConfig(unit: UnitId, options: LoadConfigOptions = {}): U
 
   const maxTokensFromEnv = Number(pick("MAX_TOKENS"));
   const model = pick("MODEL") || DEFAULT_MODEL[unit];
+  // Non-reasoning units still need headroom for a multi-finding JSON answer;
+  // 1600 truncated CASPER's replies (measured).
+  const fallbackTokens = unit === "CASPER" ? 8_000 : DEFAULT_MAX_TOKENS;
   const maxTokens =
     options.maxTokens?.[unit] ??
-    (Number.isFinite(maxTokensFromEnv) && maxTokensFromEnv > 0 ? maxTokensFromEnv : DEFAULT_MAX_TOKENS);
+    (Number.isFinite(maxTokensFromEnv) && maxTokensFromEnv > 0 ? maxTokensFromEnv : fallbackTokens);
+  // JSON mode is on unless explicitly disabled per unit.
+  const jsonFlag = (pick("JSON_MODE") ?? "true").toLowerCase();
+  const jsonMode = jsonFlag !== "false" && jsonFlag !== "0" && jsonFlag !== "no";
 
   return {
     baseUrl: pick("BASE_URL") || DEFAULT_BASE_URL[unit],
     apiKey,
     model,
     maxTokens: clampMaxTokens(unit, model, maxTokens),
+    jsonMode,
   };
 }
 

@@ -1,51 +1,69 @@
 import { describe, expect, it } from "vitest";
-import { extractFirstJsonObject } from "../src/core/json.js";
+import { extractFirstJsonObject, parseModelJson } from "../src/core/json.js";
 
-describe("extractFirstJsonObject (parity with server.py _extract_json)", () => {
-  it("parses a bare JSON object", () => {
-    expect(extractFirstJsonObject('{"plan_name": "x", "effort": "low"}')).toEqual({
-      plan_name: "x",
-      effort: "low",
-    });
+describe("parseModelJson", () => {
+  it("parses a bare object", () => {
+    const result = parseModelJson('{"a":1}');
+    expect(result?.value).toEqual({ a: 1 });
+    expect(result?.repaired).toBe(false);
   });
 
-  it("parses an object embedded in prose", () => {
-    const text = '前置きです。\n{"analysis": "本文"}\n以上。';
-    expect(extractFirstJsonObject(text)).toEqual({ analysis: "本文" });
+  it("parses fenced JSON blocks", () => {
+    const result = parseModelJson('結果です:\n```json\n{"analysis":"本文"}\n```\n以上。');
+    expect(result?.value).toEqual({ analysis: "本文" });
+    expect(result?.repaired).toBe(false);
   });
 
-  it("greedily takes first { to last } (nested object)", () => {
-    const text = 'x {"a": {"b": 1}} y';
-    expect(extractFirstJsonObject(text)).toEqual({ a: { b: 1 } });
+  it("picks the JSON object out of surrounding prose", () => {
+    const result = parseModelJson('前置きです。\n{"analysis": "本文"}\n後書き。');
+    expect(result?.value).toEqual({ analysis: "本文" });
   });
 
-  it("keeps braces inside strings", () => {
-    expect(extractFirstJsonObject('{"a": "}"}')).toEqual({ a: "}" });
+  it("handles nested objects and braces inside strings", () => {
+    expect(parseModelJson('x {"a": {"b": 1}} y')?.value).toEqual({ a: { b: 1 } });
+    expect(parseModelJson('{"a": "}"}')?.value).toEqual({ a: "}" });
+    expect(parseModelJson('{"a": "say \\"hi\\""}')?.value).toEqual({ a: 'say "hi"' });
   });
 
-  it("returns null for truncated JSON (no closing brace)", () => {
-    expect(extractFirstJsonObject('{"plan_name": "Core-First", "summary": "切れ')).toBeNull();
+  it("takes the last balanced candidate when the model restates the answer", () => {
+    const text = '{"draft":true}\n最終回答:\n{"findings":[],"overall":"ok"}';
+    expect(parseModelJson(text)?.value).toEqual({ findings: [], overall: "ok" });
   });
 
-  it("returns null when parsing fails even if braces exist", () => {
-    expect(extractFirstJsonObject('text { "a": 1 } } more')).toBeNull();
+  it("repairs a truncated object and flags it", () => {
+    const result = parseModelJson('{"plan_name": "P", "summary": "途中で切れた')
+    expect(result).not.toBeNull();
+    expect(result?.repaired).toBe(true);
+    expect(result?.value).toEqual({ plan_name: "P" });
   });
 
-  it("returns null for arrays (Python requires a dict)", () => {
-    expect(extractFirstJsonObject("[1, 2, 3]")).toBeNull();
+  it("repairs a truncated nested array", () => {
+    const result = parseModelJson('{"findings":[{"severity":"high","title":"t"');
+    expect(result).not.toBeNull();
+    expect(Array.isArray(result?.value.findings)).toBe(true);
+    expect((result?.value.findings as unknown[]).length).toBe(1);
   });
 
-  it("returns null for scalar strings with braces-like text", () => {
-    expect(extractFirstJsonObject("no braces at all")).toBeNull();
-    expect(extractFirstJsonObject("} {")).toBeNull();
+  it("returns null for arrays and scalars", () => {
+    expect(parseModelJson("[1,2,3]")).toBeNull();
+    expect(parseModelJson('"just a string"')).toBeNull();
+    expect(parseModelJson("42")).toBeNull();
   });
 
-  it("returns null for empty input", () => {
-    expect(extractFirstJsonObject("")).toBeNull();
+  it("returns null for empty or non-JSON text", () => {
+    expect(parseModelJson("")).toBeNull();
+    expect(parseModelJson("   ")).toBeNull();
+    expect(parseModelJson("素の文章です")).toBeNull();
+  });
+});
+
+describe("extractFirstJsonObject (compatibility wrapper)", () => {
+  it("returns the object or null", () => {
+    expect(extractFirstJsonObject('{"a":1}')).toEqual({ a: 1 });
+    expect(extractFirstJsonObject("no json")).toBeNull();
   });
 
-  it("accepts multi-line JSON objects (DOTALL)", () => {
-    const text = '答え:\n{\n  "summary": "複数行",\n  "steps": [\n    "手順1",\n    "手順2"\n  ]\n}';
-    expect(extractFirstJsonObject(text)).toEqual({ summary: "複数行", steps: ["手順1", "手順2"] });
+  it("still returns repaired objects for truncated output", () => {
+    expect(extractFirstJsonObject('{"a":1,"b":"cut')).toEqual({ a: 1 });
   });
 });
