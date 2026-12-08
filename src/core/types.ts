@@ -16,11 +16,12 @@ export interface UnitConfig {
    */
   maxTokens: number;
   /**
-   * Reasoning strength preset chosen per unit in the UI (low | medium | high |
-   * max). It maps onto maxTokens in the extension; the core only records it so
-   * reports can show what was used.
+   * Provider-level reasoning effort ("low" | "high" | "max" ...). This is the
+   * per-model "reasoning strength" knob: it is sent to the provider as
+   * `reasoning_effort` (OpenAI-compatible) rather than being emulated with a
+   * token budget. "default" sends nothing.
    */
-  reasoning?: ReasoningLevel;
+  reasoningEffort?: ReasoningEffort;
   /**
    * Ask the provider for a JSON-only reply. All three providers accept
    * `response_format: {type: "json_object"}` (verified live 2026-12), which
@@ -36,10 +37,24 @@ export type ReasoningLevel = "low" | "medium" | "high" | "max";
 export const REASONING_LEVELS: readonly ReasoningLevel[] = ["low", "medium", "high", "max"];
 
 /**
- * Maximum output budget per reasoning level. Values stay within what the
- * three providers accept and are used as an UPPER CAP (never a raise): the
- * session budget is min(configured maxTokens, level cap), so a unit that is
- * configured conservatively stays conservative.
+ * Provider-level reasoning effort values (OpenAI-compatible `reasoning_effort`).
+ * "default" means: send nothing and let the provider decide.
+ */
+export type ReasoningEffort = "default" | "minimal" | "low" | "medium" | "high" | "max";
+
+export const REASONING_EFFORTS: readonly ReasoningEffort[] = [
+  "default",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "max",
+];
+
+/**
+ * Output-token caps per level. These are a SAFETY CEILING only — they are no
+ * longer the way "reasoning strength" is expressed (effort goes to the
+ * provider via `reasoning_effort`). Kept for callers that want a budget cap.
  */
 export const REASONING_MAX_TOKENS: Record<ReasoningLevel, number> = {
   low: 8_000,

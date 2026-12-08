@@ -89,7 +89,9 @@ describe("buildLiveHtml", () => {
     expect(html).toContain('id="new-session"');
     expect(html).toContain('id="mode"');
     expect(html).toContain('id="units"');
-    expect(html).toContain('id="reasoning"');
+    expect(html).toContain('id="effort-melchior"');
+    expect(html).toContain('id="effort-balthasar"');
+    expect(html).toContain('id="effort-casper"');
     expect(html).toContain('id="send"');
     expect(html).toContain('id="settings"');
     expect(html).toContain("nonce-GUID_PLACEHOLDER");

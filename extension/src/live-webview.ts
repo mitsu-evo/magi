@@ -23,8 +23,6 @@ export interface UiSession {
   error?: string;
   /** True when a rendered result is available to open/save. */
   hasResult?: boolean;
-  /** Effective output-token cap applied to this run (shown in the UI). */
-  budget?: number;
   /** Participant count so the header can explain a reduced run. */
   participantCount?: number;
 }
@@ -32,7 +30,10 @@ export interface UiSession {
 export interface UiDefaults {
   mode: string;
   participants: string[];
-  reasoning: string;
+  /** Per-unit provider reasoning effort (low/high/max…), keyed by unit. */
+  reasoning: Record<string, string>;
+  /** Per-unit: does the configured endpoint accept reasoning_effort? */
+  effortSupported?: Record<string, boolean>;
 }
 
 export interface UiSettingsEntry {
@@ -122,36 +123,46 @@ const STYLES = `
   .note { font-size: 0.82em; opacity: 0.7; margin-top: 10px; line-height: 1.45; }
 
   .bar { flex: 0 0 auto; border-top: 1px solid var(--vscode-panel-border);
-         padding: 6px 8px 8px; background: var(--vscode-sideBar-background); }
-  .bar .newrow { display: flex; justify-content: flex-end; margin-bottom: 4px; }
-  .bar .newbtn { font-family: var(--vscode-font-family); font-size: 0.82em;
-                 padding: 2px 10px; cursor: pointer; border-radius: 3px;
+         padding: 4px 7px 6px; background: var(--vscode-sideBar-background); }
+  .bar .newrow { display: flex; justify-content: flex-end; margin-bottom: 3px; }
+  .bar .newbtn { font-family: var(--vscode-font-family); font-size: 0.78em;
+                 padding: 1px 8px; cursor: pointer; border-radius: 3px;
                  border: 1px solid var(--vscode-panel-border); background: transparent;
-                 color: var(--vscode-foreground); }
+                 color: var(--vscode-foreground); line-height: 1.5; }
   .bar .newbtn:hover { background: var(--vscode-toolbar-hoverBackground); }
-  .bar textarea { width: 100%; resize: vertical; min-height: 54px; max-height: 180px;
-                  font-family: var(--vscode-font-family); font-size: 0.9em;
-                  padding: 5px 7px; border-radius: 3px;
+  .bar textarea { width: 100%; resize: vertical; min-height: 38px; height: 38px; max-height: 160px;
+                  font-family: var(--vscode-font-family); font-size: 0.84em; line-height: 1.35;
+                  padding: 4px 6px; border-radius: 3px; overflow-y: auto;
                   background: var(--vscode-input-background); color: var(--vscode-input-foreground);
                   border: 1px solid var(--vscode-input-border, var(--vscode-panel-border)); }
-  .bar .selects { display: flex; gap: 5px; margin-top: 5px; align-items: stretch; flex-wrap: wrap; }
+  .bar .selects { display: flex; gap: 4px; margin-top: 3px; align-items: center; }
   .bar .selects select {
-    font-family: var(--vscode-font-family); font-size: 0.82em; padding: 3px 4px;
-    border-radius: 3px; background: var(--vscode-dropdown-background);
+    font-family: var(--vscode-font-family); font-size: 0.78em; padding: 1px 3px;
+    height: 22px; border-radius: 3px; background: var(--vscode-dropdown-background);
     color: var(--vscode-dropdown-foreground);
     border: 1px solid var(--vscode-dropdown-border, var(--vscode-panel-border));
   }
-  .bar .selects .grow { flex: 1 1 auto; min-width: 90px; }
-  .bar .selects .units { flex: 0 1 auto; max-width: 46%; }
-  .bar .footer { display: flex; gap: 5px; margin-top: 5px; align-items: center; }
+  .bar .selects .units { flex: 1 1 auto; max-width: 55%; height: 22px; }
+  .bar .efforts { display: flex; gap: 4px; margin-top: 3px; align-items: center; }
+  .bar .effort { display: flex; align-items: center; gap: 3px; flex: 1 1 0; min-width: 0; }
+  .bar .effort span { font-size: 0.72em; opacity: 0.75; flex: 0 0 auto; }
+  .bar .effort select {
+    flex: 1 1 auto; min-width: 0; font-family: var(--vscode-font-family); font-size: 0.78em;
+    padding: 1px 2px; height: 22px; border-radius: 3px;
+    background: var(--vscode-dropdown-background); color: var(--vscode-dropdown-foreground);
+    border: 1px solid var(--vscode-dropdown-border, var(--vscode-panel-border));
+  }
+  .bar .effort select:disabled { opacity: 0.45; }
+  .bar .effort.unsupported span { text-decoration: line-through; opacity: 0.45; }
+  .bar .footer { display: flex; gap: 4px; margin-top: 4px; align-items: center; }
   .bar .footer .spacer { flex: 1 1 auto; }
-  .iconbtn { font-family: var(--vscode-font-family); font-size: 0.85em;
-             padding: 3px 9px; cursor: pointer; border-radius: 3px;
+  .iconbtn { font-family: var(--vscode-font-family); font-size: 0.78em;
+             padding: 1px 8px; cursor: pointer; border-radius: 3px; line-height: 1.5;
              border: 1px solid var(--vscode-panel-border); background: transparent;
              color: var(--vscode-foreground); }
   .iconbtn:hover { background: var(--vscode-toolbar-hoverBackground); }
-  .send { font-family: var(--vscode-font-family); font-size: 0.9em; font-weight: 600;
-          padding: 4px 16px; cursor: pointer; border-radius: 3px;
+  .send { font-family: var(--vscode-font-family); font-size: 0.82em; font-weight: 600;
+          padding: 3px 14px; cursor: pointer; border-radius: 3px; line-height: 1.5;
           border: 1px solid var(--vscode-button-border, transparent);
           background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
   .send:disabled { opacity: 0.5; cursor: default; }
@@ -238,7 +249,6 @@ const SCRIPT = `
       '<div class="meta">' + esc(MODE_LABEL[session.mode] || session.mode) + ' ・ ' +
       esc(String(session.startedAt || "").replace("T", " ").slice(0, 19)) +
       (finished ? " ・ 完了" : " ・ 実行中") +
-      (session.budget ? ' ・ 出力上限 ' + session.budget + ' tok' : "") +
       (session.participantCount && session.participantCount < 3
         ? ' ・ ' + session.participantCount + '/3席'
         : "") +
@@ -352,6 +362,11 @@ const SCRIPT = `
     if (!text || submitPending) return;
     const unitsEl = $("units");
     const participants = Array.from(unitsEl.selectedOptions).map((o) => o.value);
+    const effort = {};
+    for (const key of ["melchior", "balthasar", "casper"]) {
+      const el = $("effort-" + key);
+      if (el) effort[key.toUpperCase()] = el.value;
+    }
     submitPending = true;
     $("send").disabled = true;
     vscode.postMessage({
@@ -359,7 +374,7 @@ const SCRIPT = `
       topic: text,
       mode: $("mode").value,
       participants: participants,
-      reasoning: $("reasoning").value,
+      efforts: effort,
     });
     input.value = "";
   }
@@ -373,8 +388,19 @@ const SCRIPT = `
         vscode.postMessage({ command: "defaults", participants: selected });
       }
     });
-    $("reasoning").addEventListener("change", () =>
-      vscode.postMessage({ command: "defaults", reasoning: $("reasoning").value }));
+    for (const key of ["melchior", "balthasar", "casper"]) {
+      const el = $("effort-" + key);
+      if (el) {
+        el.addEventListener("change", () => {
+          const efforts = {};
+          for (const other of ["melchior", "balthasar", "casper"]) {
+            const sel = $("effort-" + other);
+            if (sel) efforts[other.toUpperCase()] = sel.value;
+          }
+          vscode.postMessage({ command: "defaults", efforts: efforts });
+        });
+      }
+    }
     $("history").addEventListener("click", () => vscode.postMessage({ command: "run", id: "magi.openHistory" }));
     $("log").addEventListener("click", () => vscode.postMessage({ command: "run", id: "magi.showOutput" }));
     $("send").addEventListener("click", send);
@@ -398,8 +424,20 @@ const SCRIPT = `
       Array.from(unitsEl.options).forEach((o) => { o.selected = selected.has(o.value); });
     }
     if ($("mode") && document.activeElement !== $("mode")) $("mode").value = S.defaults.mode;
-    if ($("reasoning") && document.activeElement !== $("reasoning")) {
-      $("reasoning").value = S.defaults.reasoning;
+    const efforts = S.defaults.reasoning || {};
+    const supported = S.defaults.effortSupported || {};
+    for (const key of ["melchior", "balthasar", "casper"]) {
+      const el = $("effort-" + key);
+      if (!el) continue;
+      const isSupported = supported[key.toUpperCase()] !== false;
+      el.disabled = !isSupported;
+      el.parentElement.classList.toggle("unsupported", !isSupported);
+      el.title = isSupported
+        ? "推論強度（reasoning_effort）"
+        : "この接続先は推論強度に対応していません（値は送信されません）";
+      if (document.activeElement !== el) {
+        el.value = isSupported ? (efforts[key.toUpperCase()] || "default") : "default";
+      }
     }
     // Release the send lock once the extension accepted the submission.
     if (typeof next.acceptedSeq === "number" && next.acceptedSeq !== acceptedSeqSeen) {
@@ -439,7 +477,7 @@ export function buildLiveHtml(): string {
     <div class="newrow">
       <button class="newbtn" id="new-session">＋ 新規セッション</button>
     </div>
-    <textarea id="input" rows="3" placeholder="議題・コード・diff を入力（Ctrl+Enter で送信）"></textarea>
+    <textarea id="input" rows="2" placeholder="議題・コード・diff を入力（Ctrl+Enter で送信）"></textarea>
     <div class="selects">
       <select id="mode" title="モード">
         <option value="consult">相談</option>
@@ -452,12 +490,41 @@ export function buildLiveHtml(): string {
         <option value="BALTHASAR">バルタザール</option>
         <option value="CASPER">カスパー</option>
       </select>
-      <select id="reasoning" class="grow" title="推論強度（出力トークン上限。各モデルの設定値を下げるだけで、上げることはありません）">
-        <option value="low">上限: 低 8k</option>
-        <option value="medium">上限: 中 32k</option>
-        <option value="high">上限: 高 131k</option>
-        <option value="max">上限: 最大 262k</option>
-      </select>
+    </div>
+    <div class="efforts">
+      <label class="effort" title="メルキオールの推論強度（モデル固有の reasoning_effort）">
+        <span>M</span>
+        <select id="effort-melchior">
+          <option value="default">既定</option>
+          <option value="minimal">Minimal</option>
+          <option value="low">Low</option>
+          <option value="medium">Medium</option>
+          <option value="high">High</option>
+          <option value="max">Max</option>
+        </select>
+      </label>
+      <label class="effort" title="バルタザールの推論強度（モデル固有の reasoning_effort）">
+        <span>B</span>
+        <select id="effort-balthasar">
+          <option value="default">既定</option>
+          <option value="minimal">Minimal</option>
+          <option value="low">Low</option>
+          <option value="medium">Medium</option>
+          <option value="high">High</option>
+          <option value="max">Max</option>
+        </select>
+      </label>
+      <label class="effort" title="カスパーの推論強度（モデル固有の reasoning_effort）">
+        <span>C</span>
+        <select id="effort-casper">
+          <option value="default">既定</option>
+          <option value="minimal">Minimal</option>
+          <option value="low">Low</option>
+          <option value="medium">Medium</option>
+          <option value="high">High</option>
+          <option value="max">Max</option>
+        </select>
+      </label>
     </div>
     <div class="footer">
       <button class="iconbtn" id="history" title="履歴">履歴</button>

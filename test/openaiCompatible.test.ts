@@ -44,6 +44,55 @@ describe("assertSecureBaseUrl (finding: arbitrary host)", () => {
   });
 });
 
+describe("chatCompletion reasoning effort", () => {
+  const base = {
+    baseUrl: "https://opencode.ai/inference/go/v1",
+    apiKey: "k",
+    model: "m",
+    system: "s",
+    user: "u",
+    maxTokens: 100,
+    timeoutMs: 5_000,
+    allowedHosts: TEST_ALLOWED_HOSTS,
+  };
+
+  it("sends reasoning_effort when the unit asks for one", async () => {
+    const { calls } = stubFetch(() => chatResponse({ ok: 1 }));
+    await chatCompletion({ ...base, reasoningEffort: "high" });
+    const body = JSON.parse(String(calls[0]!.init.body)) as Record<string, unknown>;
+    expect(body.reasoning_effort).toBe("high");
+  });
+
+  it("omits reasoning_effort for default/unset", async () => {
+    const { calls } = stubFetch(() => chatResponse({ ok: 1 }));
+    await chatCompletion({ ...base });
+    await chatCompletion({ ...base, reasoningEffort: "default" });
+    for (const call of calls) {
+      const body = JSON.parse(String(call.init.body)) as Record<string, unknown>;
+      expect("reasoning_effort" in body).toBe(false);
+    }
+  });
+
+  it("drops reasoning_effort for providers not verified to accept it", async () => {
+    const { calls } = stubFetch(() => chatResponse({ ok: 1 }));
+    await chatCompletion({
+      ...base,
+      baseUrl: "https://example.test/v1",
+      allowedHosts: ["example.test"],
+      reasoningEffort: "high",
+    });
+    const body = JSON.parse(String(calls[0]!.init.body)) as Record<string, unknown>;
+    expect("reasoning_effort" in body).toBe(false);
+  });
+
+  it("maps max to high because providers do not accept max", async () => {
+    const { calls } = stubFetch(() => chatResponse({ ok: 1 }));
+    await chatCompletion({ ...base, reasoningEffort: "max" });
+    const body = JSON.parse(String(calls[0]!.init.body)) as Record<string, unknown>;
+    expect(body.reasoning_effort).toBe("high");
+  });
+});
+
 describe("sanitizeErrorBody (MAGI review finding #7)", () => {
   it("masks Bearer tokens, sk- keys, and long opaque tokens", () => {
     const raw =

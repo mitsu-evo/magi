@@ -282,11 +282,18 @@
           "scope": "machine",
           "markdownDescription": "CASPER のAPIキー。`machine` スコープのため Settings Sync では同期されません。より安全な SecretStorage を使う場合は空欄のまま `MAGI: APIキーを設定` を実行"
         },
+        "magi.reasoningEffort": {
+          "type": "string",
+          "enum": ["default", "minimal", "low", "medium", "high", "max"],
+          "default": "default",
+          "markdownDescription": "各モデルへ送る推論強度（`reasoning_effort`）の初期値。サイドバーでモデルごとに変更できます。**出力トークン上限ではありません**（上限は各モデルの maxTokens 設定）。`max` は `high` として送信されます。"
+        },
         "magi.reasoning": {
           "type": "string",
           "enum": ["low", "medium", "high", "max"],
           "default": "high",
-          "description": "既定の推論強度＝出力トークン上限（サイドバーでセッションごとに変更可能）。各モデルの maxTokens を下げるだけで、設定値より上げることはありません"
+          "deprecationMessage": "廃止: 出力トークン上限として扱われていました。新しい magi.reasoningEffort を使ってください。",
+          "markdownDescription": "**廃止**: 以前は出力トークン上限でした。現在は使用されず、推論強度としても読み込まれません。`magi.reasoningEffort` を設定してください。"
         }
       }
     }

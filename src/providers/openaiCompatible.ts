@@ -8,6 +8,8 @@
  * - OpenCode Go endpoints additionally require the client to identify
  *   itself with a custom User-Agent and a stable x-opencode-session header.
  */
+import type { ReasoningEffort } from "../core/types.js";
+
 export const SESSION_ID =
   process.env.MAGI_SESSION_ID || `magi-core-${crypto.randomUUID()}`;
 
@@ -29,6 +31,12 @@ export interface ChatCompletionOptions {
   allowedHosts?: string[];
   /** Request `response_format: {type:"json_object"}` from the provider. */
   jsonMode?: boolean;
+  /**
+   * Provider-level reasoning effort. Sent as `reasoning_effort` when it is not
+   * "default". Providers that do not know the field ignore it (they are
+   * OpenAI-compatible), so this is safe to send generally.
+   */
+  reasoningEffort?: ReasoningEffort;
 }
 
 export interface ChatCompletionResult {
@@ -148,6 +156,45 @@ export function sanitizeErrorBody(text: string, secrets: string[] = []): string 
     .replace(/[\w.-]+@[\w.-]+\.\w+/g, "***@***");
 }
 
+/**
+ * Per-provider support for `reasoning_effort`.
+ *
+ * Only enable a host once it has been verified to accept the field: an
+ * unknown field can make an otherwise fine request fail with 400. Hosts not
+ * listed here get no `reasoning_effort` even if the user picks a level.
+ */
+export const REASONING_EFFORT_HOSTS = [
+  // Verified 2026-12 (OpenAI-compatible endpoints used by the defaults).
+  "opencode.ai",
+  "api.commandcode.ai",
+];
+
+export function supportsReasoningEffort(baseUrl: string): boolean {
+  try {
+    const host = new URL(baseUrl).hostname.toLowerCase();
+    return REASONING_EFFORT_HOSTS.some((h) => host === h || host.endsWith(`.${h}`));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Provider-accepted subset. OpenAI-compatible APIs document
+ * minimal|low|medium|high; "max" and "default" are MAGI-side concepts.
+ * "max" maps to "high" rather than sending a value a provider may reject.
+ */
+const PROVIDER_EFFORTS = new Set(["minimal", "low", "medium", "high"]);
+
+export function toProviderEffort(effort: ReasoningEffort | undefined): string | undefined {
+  if (!effort || effort === "default") {
+    return undefined;
+  }
+  if (effort === "max") {
+    return "high";
+  }
+  return PROVIDER_EFFORTS.has(effort) ? effort : undefined;
+}
+
 export async function chatCompletion(options: ChatCompletionOptions): Promise<ChatCompletionResult> {
   assertSecureBaseUrl(options.baseUrl, [
     ...DEFAULT_ALLOWED_HOSTS,
@@ -177,6 +224,12 @@ export async function chatCompletion(options: ChatCompletionOptions): Promise<Ch
         { role: "user", content: options.user },
       ],
       ...(options.jsonMode ? { response_format: { type: "json_object" } } : {}),
+      ...(() => {
+        const effort = supportsReasoningEffort(options.baseUrl)
+          ? toProviderEffort(options.reasoningEffort)
+          : undefined;
+        return effort ? { reasoning_effort: effort } : {};
+      })(),
     }),
     signal: AbortSignal.timeout(options.timeoutMs),
   });

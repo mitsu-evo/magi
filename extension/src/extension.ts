@@ -3,7 +3,7 @@ import * as fsSync from "node:fs";
 import * as path from "node:path";
 import { spawn } from "node:child_process";
 import * as vscode from "vscode";
-import { defaultEnvFile, loadUnitConfig } from "../../src/core/config.js";
+import { defaultEnvFile, loadUnitConfig, DEFAULT_BASE_URL } from "../../src/core/config.js";
 import { DEFAULT_TIMEOUT_MS } from "../../src/core/engine.js";
 import { loadEnvFileInto } from "../../src/core/envfile.js";
 import { UNITS } from "../../src/core/types.js";
@@ -25,8 +25,8 @@ import type { LiveViewState, UiSession, UiSettingsEntry } from "./live-webview.j
 import { live } from "../../src/core/live.js";
 import type { LiveMode, LiveRun } from "../../src/core/live.js";
 import type { MagiCallOptions } from "../../src/core/engine.js";
-import { REASONING_MAX_TOKENS } from "../../src/core/types.js";
-import type { ReasoningLevel } from "../../src/core/types.js";
+import type { ReasoningEffort } from "../../src/core/types.js";
+import { supportsReasoningEffort } from "../../src/providers/openaiCompatible.js";
 
 const UNIT_LABEL: Record<UnitId, string> = {
   MELCHIOR: "MELCHIOR-1 (科学者)",
@@ -459,13 +459,16 @@ interface UiSessionRecord {
   mode: LiveMode;
   topic: string;
   result?: string;
-  budget?: number;
   participantCount?: number;
 }
 
 let sessions: UiSessionRecord[] = [];
 let activeSessionId: string | null = null;
-let liveDefaults = { mode: "consult" as string, participants: ["MELCHIOR", "BALTHASAR", "CASPER"], reasoning: "high" };
+let liveDefaults = {
+  mode: "consult" as string,
+  participants: ["MELCHIOR", "BALTHASAR", "CASPER"],
+  reasoning: { MELCHIOR: "default", BALTHASAR: "default", CASPER: "default" } as Record<string, string>,
+};
 /** True once activate() loaded magi.reasoning into liveDefaults. */
 let defaultsInitialised = false;
 const remoteSessions = new Map<string, LiveRun>();
@@ -477,12 +480,17 @@ let keyPresence: Record<string, boolean> = {};
 let keyPresenceLoaded = false;
 
 function newSessionRecord(mode: LiveMode, topic: string): string {
-  // One-time: honour the magi.reasoning setting as the sidebar default.
+  // One-time: magi.reasoningEffort is the initial per-model effort. The legacy
+  // magi.reasoning key (formerly a token cap) is deliberately NOT reused — it
+  // meant something else, so silently carrying it over would change behaviour.
   if (!defaultsInitialised) {
     defaultsInitialised = true;
-    const configured = settings().get<string>("reasoning");
-    if (configured && Object.prototype.hasOwnProperty.call(REASONING_MAX_TOKENS, configured)) {
-      liveDefaults = { ...liveDefaults, reasoning: configured };
+    const configured = settings().get<string>("reasoningEffort");
+    if (configured && ["default", "minimal", "low", "medium", "high", "max"].includes(configured)) {
+      liveDefaults = {
+        ...liveDefaults,
+        reasoning: { MELCHIOR: configured, BALTHASAR: configured, CASPER: configured },
+      };
     }
   }
   const id = `tab-${Date.now()}-${++sessionCounter}`;
@@ -507,7 +515,6 @@ function liveUiState(): LiveViewState {
       verdict: run?.verdict,
       error: run?.error,
       hasResult: Boolean(record.result),
-      budget: record.budget,
       participantCount: record.participantCount,
     };
   });
@@ -531,10 +538,26 @@ function liveUiState(): LiveViewState {
   return {
     sessions: ui,
     activeId: activeSessionId,
-    defaults: liveDefaults,
+    defaults: {
+      ...liveDefaults,
+      effortSupported: effortSupport(),
+    },
     settings: readUiSettings(),
     acceptedSeq,
   };
+}
+
+/** Whether each unit's endpoint is known to accept reasoning_effort. */
+function effortSupport(): Record<string, boolean> {
+  const result: Record<string, boolean> = {};
+  for (const unit of ["MELCHIOR", "BALTHASAR", "CASPER"] as const) {
+    const lower = unit.toLowerCase();
+    const baseUrl =
+      settings().get<string>(`${lower}.baseUrl`) ??
+      DEFAULT_BASE_URL[unit];
+    result[unit] = supportsReasoningEffort(baseUrl);
+  }
+  return result;
 }
 
 function readUiSettings(): { melchior: UiSettingsEntry; balthasar: UiSettingsEntry; casper: UiSettingsEntry } {
@@ -667,7 +690,7 @@ interface ViewMessage {
   topic?: string;
   mode?: string;
   participants?: string[];
-  reasoning?: string;
+  efforts?: Record<string, string>;
   entries?: Record<string, { model?: string; baseUrl?: string; apiKey?: string }>;
 }
 
@@ -712,8 +735,12 @@ async function handleLiveMessage(message: ViewMessage): Promise<void> {
       if (Array.isArray(message.participants) && message.participants.length > 0) {
         liveDefaults = { ...liveDefaults, participants: message.participants };
       }
-      if (message.reasoning) {
-        liveDefaults = { ...liveDefaults, reasoning: message.reasoning };
+      if (message.efforts && typeof message.efforts === "object") {
+        const next = { ...liveDefaults.reasoning };
+        for (const unit of ["MELCHIOR", "BALTHASAR", "CASPER"]) {
+          next[unit] = normalizeEffort(message.efforts[unit]);
+        }
+        liveDefaults = { ...liveDefaults, reasoning: next };
       }
       return;
     case "submit":
@@ -817,22 +844,13 @@ async function saveSidebarSettings(
   postLive();
 }
 
-function reasoningMaxTokens(level: string): number {
-  return REASONING_MAX_TOKENS[(level as ReasoningLevel) ?? "high"] ?? REASONING_MAX_TOKENS.high;
-}
+/** Allowed reasoning_effort values; anything else falls back to "default". */
+const EFFORT_VALUES = ["default", "minimal", "low", "medium", "high", "max"] as const;
 
-/**
- * Applies a reasoning level to a unit config as a cap, never as a raise:
- * min(configured, levelCap). A conservative per-unit setting must survive the
- * UI's level picker; the level only lowers it.
- */
-function applyReasoningCap(config: UnitConfig, level: ReasoningLevel): UnitConfig {
-  const cap = reasoningMaxTokens(level);
-  return {
-    ...config,
-    maxTokens: Math.min(config.maxTokens, cap),
-    reasoning: level,
-  };
+function normalizeEffort(value: unknown): ReasoningEffort {
+  return typeof value === "string" && (EFFORT_VALUES as readonly string[]).includes(value)
+    ? (value as ReasoningEffort)
+    : "default";
 }
 
 /**
@@ -859,7 +877,7 @@ async function submitFromSidebar(message: ViewMessage): Promise<void> {
   acceptedSeq++;
   const mode = (message.mode ?? liveDefaults.mode) as LiveMode;
   const participants = (message.participants?.length ? message.participants : liveDefaults.participants) as UnitId[];
-  const reasoning = message.reasoning ?? liveDefaults.reasoning;
+  const efforts = { ...liveDefaults.reasoning, ...(message.efforts ?? {}) };
 
   const sessionId = newSessionRecord(mode, topic);
   // Begin the run BEFORE resolving configs: if config resolution fails, the
@@ -886,18 +904,19 @@ async function submitFromSidebar(message: ViewMessage): Promise<void> {
   for (const unit of Object.keys(configs) as UnitId[]) {
     live.updateUnitModel(sessionId, unit, configs[unit].model);
   }
-  // Reasoning strength caps (never raises) the per-unit budget for this
-  // session, and veto always keeps the veto seat.
-  const level = (reasoning as ReasoningLevel) ?? "high";
+  // Per-unit provider reasoning effort (low/high/max…) — this is the model's
+  // own knob, not a token budget. Invalid values are normalised to "default"
+  // and the provider helper drops the field entirely for unsupported hosts.
   for (const unit of Object.keys(configs) as UnitId[]) {
-    configs[unit] = applyReasoningCap(configs[unit], level);
+    const effort = normalizeEffort(efforts[unit]);
+    configs[unit] = {
+      ...configs[unit],
+      reasoningEffort: effort === "default" ? undefined : effort,
+    };
   }
   const effectiveParticipants = mode === "veto" ? ensureVetoSeat(participants) : participants;
   const record = sessions.find((entry) => entry.sessionId === sessionId);
   if (record) {
-    // Show the real effective cap: the smallest post-cap budget in the run.
-    const budgets = effectiveParticipants.map((unit) => configs[unit]?.maxTokens ?? 0).filter((n) => n > 0);
-    record.budget = budgets.length > 0 ? Math.min(...budgets) : undefined;
     record.participantCount = effectiveParticipants.length;
   }
 

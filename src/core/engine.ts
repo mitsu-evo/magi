@@ -163,6 +163,7 @@ async function callUnit(
     extraHeaders,
     allowedHosts,
     jsonMode: config.jsonMode,
+    reasoningEffort: config.reasoningEffort,
   });
   return completion.content;
 }
