@@ -2,7 +2,7 @@
   "name": "magi-system",
   "displayName": "MAGI",
   "description": "Three LLM advisors, one verdict: consult, plan, review and veto from the command palette.",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "publisher": "endre",
   "license": "MIT",
   "repository": {
@@ -17,6 +17,7 @@
   "categories": [
     "Other"
   ],
+  "icon": "media/magi_icon.png",
   "main": "./out/extension.js",
   "activationEvents": [
     "onStartupFinished"

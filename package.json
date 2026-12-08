@@ -1,6 +1,6 @@
 {
   "name": "magi",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Three LLM advisors, one verdict: consult, plan, review and veto over a shared TypeScript core, with a VS Code extension and an MCP server (stdio + HTTP).",
   "type": "module",
   "license": "MIT",

@@ -6,6 +6,11 @@ This project follows [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Extension icon (`magi_icon.png`): MAGI motif with three hexagon panels,
+  shown in the Extensions view and Marketplace listing.
+- Activity bar icon redrawn as a monochrome three-hexagon triangle.
+- MCP server advertises its icon in `initialize` (`serverInfo.icons`, 64x64
+  PNG data URI) and a `title`.
 - Harness installation guide (VS Code, OpenCode, Claude Code/Desktop, Codex CLI).
 
 ### Changed

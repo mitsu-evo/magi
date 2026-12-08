@@ -24,6 +24,8 @@ import type { SnippetTarget } from "../core/snippets.js";
 import * as nodePath from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { MAGI_SERVER_ICONS } from "./icons.js";
+
 export const SERVER_NAME = "magi";
 export const SERVER_VERSION = "1.0.0";
 
@@ -93,7 +95,12 @@ function errorResult(error: unknown) {
  * Returns the server so callers can connect any transport.
  */
 export function createMagiServer(options: ToolServerOptions): McpServer {
-  const server = new McpServer({ name: SERVER_NAME, version: SERVER_VERSION });
+  const server = new McpServer({
+    name: SERVER_NAME,
+    version: SERVER_VERSION,
+    title: "MAGI",
+    icons: MAGI_SERVER_ICONS,
+  });
 
   /** Call options that mirror every unit transition into the live store. */
   const liveOptions = (mode: "consult" | "plan" | "review" | "veto", subject: string) => {
