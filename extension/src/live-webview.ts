@@ -175,11 +175,29 @@ const STYLES = `
   .bar .footer .spacer { flex: 1 1 auto; }
   .iconbtn { font-family: var(--vscode-font-family); font-size: 0.78em;
              padding: 1px 8px; cursor: pointer; border-radius: 3px; line-height: 1.5;
-             border: 1px solid var(--vscode-panel-border); background: transparent;
+             border: 1px solid var(--vscode-panel-border); background-color: transparent;
              color: var(--vscode-foreground); }
-  select.iconbtn { background: var(--vscode-dropdown-background);
-                   color: var(--vscode-dropdown-foreground); }
-  .iconbtn:hover { background: var(--vscode-toolbar-hoverBackground); }
+  /* The mode picker must look like the neighbouring buttons, not like a native
+     gray dropdown: transparent background, foreground text, drawn caret. */
+  select.iconbtn {
+    appearance: none;
+    -webkit-appearance: none;
+    background-color: transparent;
+    background-image:
+      linear-gradient(45deg, transparent 50%, currentColor 50%),
+      linear-gradient(135deg, currentColor 50%, transparent 50%);
+    background-position: calc(100% - 11px) 55%, calc(100% - 7px) 55%;
+    background-size: 4px 4px, 4px 4px;
+    background-repeat: no-repeat;
+    color: var(--vscode-foreground);
+    padding-right: 18px;
+  }
+  select.iconbtn option {
+    background: var(--vscode-dropdown-background);
+    color: var(--vscode-dropdown-foreground);
+  }
+  .iconbtn:hover { background-color: var(--vscode-toolbar-hoverBackground); }
+  select.iconbtn:hover { background-color: var(--vscode-toolbar-hoverBackground); }
   .send { font-family: var(--vscode-font-family); font-size: 0.82em; font-weight: 600;
           padding: 3px 14px; cursor: pointer; border-radius: 3px; line-height: 1.5;
           border: 1px solid var(--vscode-button-border, transparent);
