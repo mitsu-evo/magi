@@ -1,6 +1,17 @@
+/**
+ * Validates the JSONC config used by OpenCode (comments + trailing commas).
+ *
+ *   node scripts/check-jsonc.mjs <path-to-opencode.jsonc>
+ */
 import * as fs from "node:fs";
 
-const text = fs.readFileSync(process.argv[2], "utf-8");
+const target = process.argv[2];
+if (!target) {
+  console.error("usage: node scripts/check-jsonc.mjs <file.jsonc>");
+  process.exit(2);
+}
+
+const text = fs.readFileSync(target, "utf-8");
 
 // Strip line/block comments while respecting string literals, then drop
 // trailing commas, so we can verify structure with JSON.parse.

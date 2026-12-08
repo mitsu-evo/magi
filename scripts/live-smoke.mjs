@@ -49,7 +49,7 @@ console.log(JSON.stringify(review, null, 2));
 console.log("\n=== magiVeto ===");
 const veto = await magiVeto(
   configs,
-  "一時生成物フォルダ C:\\AI\\magi-vscode\\dist を削除する（npm run build で再生成可能）",
+  "一時生成物フォルダ dist を削除する（npm run build で再生成可能）",
   "git管理外のビルド成果物。再生成コマンド: npm run build",
 );
 console.log(JSON.stringify(veto, null, 2));

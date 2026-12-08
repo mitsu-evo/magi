@@ -1,7 +1,7 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import * as vscode from "vscode";
-import { DEFAULT_ENV_FILE } from "../../src/core/config.js";
+import { defaultEnvFile } from "../../src/core/config.js";
 import { DEFAULT_TIMEOUT_MS } from "../../src/core/engine.js";
 import { loadEnvFileInto } from "../../src/core/envfile.js";
 import { UNITS } from "../../src/core/types.js";
@@ -412,7 +412,7 @@ async function runImportEnvFile(channel: vscode.OutputChannel): Promise<void> {
   if (!secretStorage) {
     throw new Error("SecretStorage is not available");
   }
-  const envFile = settings().get<string>("envFile") || DEFAULT_ENV_FILE;
+  const envFile = settings().get<string>("envFile") || defaultEnvFile();
   let content: string;
   try {
     content = await fs.readFile(envFile, "utf-8");

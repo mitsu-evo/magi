@@ -1,11 +1,16 @@
 {
   "name": "magi-system",
-  "displayName": "MAGI System",
-  "description": "MAGI 3-unit deliberation (consult / plan / review / veto) inside VS Code",
+  "displayName": "MAGI",
+  "description": "Three LLM advisors, one verdict: consult, plan, review and veto from the command palette.",
   "version": "0.2.0",
   "publisher": "endre",
-  "private": true,
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/endre/magi.git",
+    "directory": "extension"
+  },
+  "keywords": ["magi", "llm", "review", "multi-agent", "code-review"],
   "engines": {
     "vscode": "^1.90.0"
   },
@@ -98,8 +103,8 @@
       "properties": {
         "magi.envFile": {
           "type": "string",
-          "default": "C:\\AI\\magi-vscode\\.env.local",
-          "description": "共有 .env.local のパス（ENV変数より優先度が低いフォールバック）。${workspaceFolder} と相対パス（ワークスペース基準）が使用可"
+          "default": "",
+          "description": "共有 .env.local のパス。空欄ならワークスペース/リポジトリ直下の .env.local を使う。${workspaceFolder} と相対パスが使用可"
         },
         "magi.timeoutMs": {
           "type": "number",

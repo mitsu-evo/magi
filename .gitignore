@@ -1,12 +1,29 @@
+# Dependencies
 node_modules/
+
+# Build output
 dist/
 extension/out/
+
+# Generated at package time
 extension/README.md
 extension/LICENSE
-*.vsix
-*.log
 
-# Secrets: never commit. Use .env.local.example as the template.
+# Packaged extension
+*.vsix
+
+# Secrets — never commit
 .env.local
 .env.local.*
 !.env.local.example
+.env
+
+# Editor / OS
+.vscode/settings.json
+.idea/
+.DS_Store
+Thumbs.db
+
+# Logs and scratch
+*.log
+*.tmp

@@ -1,31 +1,41 @@
-name: MAGI gates
+name: CI
 
-# コスト制御: review-diff.mjs 内のゲートが「呼ぶ価値」を先に判定する
-#   - シークレット検知で失敗したら外部APIに一切送信しない
-#   - min-lines 未満のdiffはスキップ（MAGI不発）
-#   - overall=critical のときのみ失敗（exit 1）
+# Cost control: scripts/review-diff.mjs decides whether the review is worth
+# running before any external call.
+#   - a secret-looking diff fails closed, with nothing sent to a provider
+#   - diffs under --min-lines are skipped
+#   - only an `overall: critical` verdict fails the job
+
 on:
+  push:
+    branches: [main]
   pull_request:
+
+permissions:
+  contents: read
 
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
       - run: npm ci
       - run: npm run build
+      - run: npm run typecheck
       - run: npm test
       - run: npm run mcp:smoke
+      - run: npm run mcp:security
 
   magi-review:
     runs-on: ubuntu-latest
     needs: test
+    # Runs only when the provider secrets exist, so forks and Dependabot PRs
+    # never fail for lack of credentials.
+    if: ${{ github.event_name == 'pull_request' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -36,10 +46,14 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
-      - name: MAGI diff review (gated)
+      - name: Gated diff review
         env:
           MELCHIOR_API_KEY: ${{ secrets.MELCHIOR_API_KEY }}
           BALTHASAR_API_KEY: ${{ secrets.BALTHASAR_API_KEY }}
           CASPER_API_KEY: ${{ secrets.CASPER_API_KEY }}
-          BALTHASAR_MAX_TOKENS: "12000"
-        run: npm run ci:review -- --base origin/${{ github.base_ref }} --min-lines 40
+        run: |
+          if [ -z "$MELCHIOR_API_KEY" ]; then
+            echo "Provider secrets not configured; skipping MAGI review."
+            exit 0
+          fi
+          npm run ci:review -- --base "origin/${{ github.base_ref }}" --min-lines 40

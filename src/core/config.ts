@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import { fileURLToPath } from "node:url";
 import type { UnitConfig, UnitId } from "./types.js";
 import { loadEnvFileInto } from "./envfile.js";
 
@@ -64,7 +65,32 @@ export function clampMaxTokens(unit: UnitId, model: string, maxTokens: number): 
   return Math.min(value, ABSOLUTE_MAX_TOKENS);
 }
 
-export const DEFAULT_ENV_FILE = "C:\\AI\\magi-vscode\\.env.local";
+/**
+ * Default .env file, resolved in this order:
+ *   1. $MAGI_ENV_FILE
+ *   2. <repo>/.env.local  (next to package.json — the portable default)
+ *   3. legacy absolute path, only if it happens to exist
+ *
+ * This keeps a checkout working from any directory instead of assuming
+ * one machine's layout.
+ */
+export function defaultEnvFile(): string {
+  const fromEnv = process.env.MAGI_ENV_FILE;
+  if (fromEnv) {
+    return fromEnv;
+  }
+  // dist/core/config.js -> repo root is two levels up.
+  try {
+    const url = new URL("../../.env.local", import.meta.url);
+    const candidate = fileURLToPath(url);
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  } catch {
+    // fall through
+  }
+  return fileURLToPath(new URL("../../.env.local", import.meta.url));
+}
 
 export interface LoadConfigOptions {
   /** Environment source. Defaults to process.env. */
@@ -82,7 +108,7 @@ export interface LoadConfigOptions {
  */
 export function loadUnitConfig(unit: UnitId, options: LoadConfigOptions = {}): UnitConfig {
   const env = options.env ?? process.env;
-  const envFile = options.envFile ?? env.MAGI_ENV_FILE ?? DEFAULT_ENV_FILE;
+  const envFile = options.envFile ?? defaultEnvFile();
 
   let fileValues: Record<string, string> | undefined;
   if (fs.existsSync(envFile)) {

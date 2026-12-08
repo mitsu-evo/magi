@@ -1,159 +1,132 @@
-# MAGI for VSCode (magi-vscode)
+# MAGI
 
-エヴァンゲリオンのMAGIシステムに着想を得た **3体合議ツール** です。
-人格と判断基準の異なる3つのLLMが並列に考え、用途に応じて
-「相談」「立案」「審査」「否決」を行います。
+**Three LLM advisors, one verdict.**
 
-> **クリーンルーム実装について**
-> 本プロジェクトは他のMAGI実装のコード・プロンプト・ファイルを参照せず、
-> 概念のみを参考に新規に書き起こしたものです。人格プロンプト・ツール仕様・
-> 戻り値の設計はすべて本プロジェクト独自のものです。単一のリポジトリで完結します。
+Three models with distinct priorities deliberate in parallel and return a
+single structured answer: a consultation, alternative plans, a
+multi-perspective audit, or a pre-flight vote on a destructive action.
 
-## 構成物
+Available as a **VS Code extension** and as an **MCP server** (stdio + HTTP),
+both sharing one TypeScript core.
 
-| 対象 | 入口 | 備考 |
+> **Clean-room implementation.** This project was written from scratch. It does
+> not contain code, prompts or files from any other MAGI implementation; only
+> the general concept (three advisors, one holding a stop) is shared.
+
+## Why three
+
+| Pattern | What it buys you |
+|---|---|
+| `review` | Independent reviewers fail on *different* blind spots. Three seats catch what one model consistently misses. |
+| `veto` | Asymmetric risk: rejecting a safe action is cheap, approving a destructive one is not. One seat holds an unconditional stop. |
+| `plan` | Diversity, not accuracy. A/B/C differ because the seats weigh trade-offs differently. |
+| `consult` | You see *where the seats disagree*, not just one confident answer. |
+
+It is **not** a replacement for a stronger single model on deep reasoning or
+long-context work — see [When to use it](#when-to-use-it).
+
+## The three seats
+
+| Seat | Concern | Default model |
 |---|---|---|
-| TSコア（vscode非依存） | `src/core/` | 拡張とMCPサーバーが共有 |
-| VSCode拡張 | `extension/` | パッケージ配布可 |
-| **MCPサーバー（stdio / HTTP）** | `dist/mcp/server.js` | OpenCode等のMCPクライアントから利用 |
-| CIゲート | `scripts/review-diff.mjs` | 行数/シークレット/criticalゲート |
+| **MELCHIOR-S** | Is it true? Evidence, falsifiability, edge cases | `deepseek-v4.1-flash` |
+| **BALTHASAR-M** | Is it safe? Harm, reversibility, **unconditional stop** | `hy4-flash` |
+| **CASPER-K** | Is it workable? Effort, ergonomics, aesthetics | `z-ai/glm-5.3-flash` |
 
-## 3席の役割
+Any OpenAI-compatible endpoint and model can be substituted per seat.
 
-| 席 | 担当 | 既定モデル |
+## The four modes
+
+| Mode | What it does | Use it for |
 |---|---|---|
-| **MELCHIOR-S** | 検証・論証（主張が成り立つか） | `deepseek-v4.1-flash` |
-| **BALTHASAR-M** | 被害・持続性（安全・**単独否決権**） | `hy4-flash` |
-| **CASPER-K** | 現場の扱いやすさ（手数・美しさ） | `z-ai/glm-5.3-flash` |
+| **consult** | Merges three analyses, keeps the disagreements | Design decisions, sanity checks |
+| **plan** | Three distinct approaches as A/B/C | Choosing an implementation path |
+| **review** | Three-perspective audit with severities | Code, diffs, design docs |
+| **veto** | Three votes; the second seat's rejection is final | Immediately before a destructive action |
 
-席ごとにモデルを差し替えられます（`magi.<unit>.model` / `MELCHIOR_MODEL` 等）。
+## Requirements
 
-## 4つのモード
+- Node.js **20+**
+- An API key for each provider you configure
+- Optional: VS Code **1.90+** for the extension
 
-| モード | 何をする | 使いどころ |
-|---|---|---|
-| **consult** | 三席の分析を統合し、一致点と割れた点を返す | 設計判断、方針確認 |
-| **plan** | 三席が別切り口の案をA/B/Cで出す | 実装方針の選択肢出し |
-| **review** | 同じ対象を三視点で査定し重要度つきで統合 | コード・diff・設計のレビュー |
-| **veto** | 三席が賛否を投じ、第二席の反対は単独で確定 | 破壊的操作の直前 |
+## Quick start
 
-## MCPサーバー（stdio / HTTP）
-
-```powershell
+```bash
+git clone <this repo>
+cd magi
 npm install
+npm install --prefix extension
+cp .env.local.example .env.local    # then edit in your API keys
 npm run build
-
-# stdio（クライアントから起動される方式）
-node dist\mcp\server.js --transport stdio
-
-# HTTP（常駐・複数クライアントから接続）
-node dist\mcp\server.js --transport http --port 8765
 ```
 
-- 既定は `stdio`、`--host` の既定は `127.0.0.1`
-- **ループバック以外にバインドするときは `MAGI_MCP_TOKEN` が必須**（未設定なら起動拒否）
-- HTTPはリクエストごとにサーバーとトランスポートを生成するステートレス構成
-- `GET /healthz` で死活確認
-- stdio時はstdoutをMCPプロトコル専用にし、診断ログはstderrへ
+`.env.local` is git-ignored and must never be committed.
 
-### OpenCode からの利用
+### Verify without spending money
 
-`%USERPROFILE%\.config\opencode\opencode.jsonc`:
-
-```jsonc
-{
-  "mcp": {
-    "servers": {
-      "magi": {
-        "command": "C:\\AI\\magi-vscode\\magi.cmd",
-        "args": [],
-        "enabled": true
-      }
-    }
-  }
-}
+```bash
+npm test            # 158 offline tests
+npm run mcp:smoke   # MCP protocol over stdio + HTTP
 ```
 
-`magi.cmd` は `node "C:\AI\magi-vscode\dist\mcp\server.js" %*` を呼ぶだけの薄いランチャーです。
-パスが変わってもクライアント設定は触らずに済みます。HTTPで繋ぐ場合:
+## Layout
 
-```jsonc
-{ "magi-http": { "url": "http://127.0.0.1:8765/mcp", "enabled": true } }
+| Path | Purpose |
+|---|---|
+| `src/core/` | Transport-independent engine. No `vscode`, no HTTP. |
+| `src/providers/` | OpenAI-compatible fetch client. |
+| `src/mcp/` | Tool registry (`tools.ts`) and transports (`server.ts`). |
+| `extension/` | VS Code extension shell (calls the core directly). |
+| `scripts/` | Protocol smoke, security checks, benchmarks, CI gate. |
+| `test/` | Offline unit and regression tests. |
+
+## The MCP server (stdio / HTTP)
+
+```bash
+# stdio — spawned by the client
+node dist/mcp/server.js --transport stdio
+
+# HTTP — long-running, multiple clients
+node dist/mcp/server.js --transport http --port 8765
 ```
 
-### ツール仕様
+- Default transport is `stdio`; default host is `127.0.0.1`
+- Binding to a **non-loopback** host is refused unless `MAGI_MCP_TOKEN` is set
+- HTTP is stateless: a fresh server and transport per request
+- `GET /healthz` for liveness; diagnostics go to stderr only
 
-| ツール | 引数 | 戻り値 |
+### Tool reference
+
+| Tool | Arguments | Returns |
 |---|---|---|
 | `magi_consult` | `topic`, `context?` | `{mode, synthesis, units}` |
 | `magi_plan` | `topic`, `context?` | `{mode, plans[]}` |
 | `magi_review` | `subject`, `focus?` | `{mode, overall, totalFindings, units}` |
 | `magi_veto` | `action`, `context?` | `{mode, verdict, votes}` |
 
-同じ構造をVSCode拡張のMarkdown出力でも使っています。
+The same structures feed the extension's Markdown output.
 
-## VSCode拡張
+## Installing into a harness
 
-```powershell
+### VS Code extension
+
+```bash
 npm install --prefix extension
 npm run ext:package
-code --install-extension extension\magi-system-0.2.0.vsix
+code --install-extension extension/magi-system-0.2.0.vsix
 ```
 
-コマンドは `MAGI: 相談 / 立案 / 審査 / 否決チェック / APIキーを設定 / 履歴 / 出力ログ`。
-`Ctrl+Alt+C` / `Ctrl+Alt+P` / `Ctrl+Alt+R`、エディタ右クリック、ステータスバーから起動できます。
-結果はMarkdownタブで開き、履歴に残ります。
+Commands: consultation, plan, review, veto, key setup, `.env.local` import,
+history, output log. Keybindings `Ctrl+Alt+C/P/R`, plus an editor context menu
+and a status bar entry. Results open as Markdown tabs and are kept in history.
 
-### 設定（`magi.*`）
+Settings live under `magi.*` (`envFile`, `timeoutMs`, `openPreview`,
+`saveResultsToWorkspace`, `historyEnabled`, `historyLimit`,
+`reviewMinSeverity`, and per-seat `baseUrl` / `model` / `maxTokens`).
+API keys are stored in SecretStorage, never in `settings.json`.
 
-| キー | 既定 |
-|---|---|
-| `magi.envFile` | `C:\AI\magi-vscode\.env.local` |
-| `magi.timeoutMs` | 180000 |
-| `magi.openPreview` / `magi.saveResultsToWorkspace` | false / false |
-| `magi.historyEnabled` / `magi.historyLimit` | true / 20 |
-| `magi.reviewMinSeverity` | low |
-| `magi.<unit>.baseUrl / model / maxTokens` | 席ごとの既定値 |
-
-APIキーは `magi.<unit>.apiKey` として SecretStorage に保存します
-（優先順位: SecretStorage → 環境変数/`.env.local`）。
-
-## ハーネス別の導入手順
-
-MCPサーバーは **stdio** と **HTTP** の両方を提供します。どのクライアントでも
-「起動コマンド」か「URL」のどちらかを設定するだけです。
-
-### 共通の準備
-
-```powershell
-cd C:\AI\magi-vscode
-npm install
-npm run build          # dist/mcp/server.js ができる
-Copy-Item .env.local.example .env.local   # 初回のみ。APIキーを記入
-```
-
-`.env.local` は git 管理外です。キーは `<UNIT>_API_KEY` の形で書きます。
-VS Code拡張を使う場合だけ SecretStorage に取り込むと、設定ファイルにキーを
-置かずに済みます（`MAGI: .env.local からAPIキーを取り込む`）。
-
----
-
-### VS Code（拡張機能）
-
-```powershell
-npm install --prefix extension
-npm run ext:package
-code --install-extension extension\magi-system-0.2.0.vsix
-```
-
-- コマンドパレットで「MAGI」→ 相談 / 立案 / 審査 / 否決チェック
-- `Ctrl+Alt+C` / `Ctrl+Alt+P` / `Ctrl+Alt+R`、エディタ右クリック、ステータスバー `📢 MAGI`
-- 結果はMarkdownタブで開き、履歴にも残ります
-- 設定は `settings.json` の `magi.*`（`magi.envFile` / `magi.timeoutMs` / `magi.<unit>.*`）
-
-拡張はコアを直接呼ぶので **MCPサーバーを起動する必要はありません**。
-
----
+The extension calls the core directly — it does **not** need the MCP server.
 
 ### OpenCode
 
@@ -164,8 +137,8 @@ code --install-extension extension\magi-system-0.2.0.vsix
   "mcp": {
     "servers": {
       "magi": {
-        "command": "C:\\AI\\magi-mcp\\magi.cmd",
-        "args": [],
+        "command": "node",
+        "args": ["<repo>/dist/mcp/server.js", "--transport", "stdio"],
         "enabled": true
       }
     }
@@ -173,106 +146,103 @@ code --install-extension extension\magi-system-0.2.0.vsix
 }
 ```
 
-`magi.cmd` は `node "C:\AI\magi-vscode\dist\mcp\server.js" %*` を呼ぶだけの薄い
-ラッパーです（パス変更を1箇所に集約）。リポジトリ直下の `magi.cmd` を使う場合は
-`"command": "C:\\AI\\magi-vscode\\magi.cmd"` にします。
+Or point it at the bundled launcher: `"command": "<repo>/magi.cmd", "args": []`.
 
-HTTPで繋ぎたい場合（常駐させて複数プロジェクトから使う）:
+For a shared HTTP instance:
 
 ```jsonc
 { "magi-http": { "url": "http://127.0.0.1:8765/mcp", "enabled": true } }
 ```
 
-```powershell
-node C:\AI\magi-vscode\dist\mcp\server.js --transport http --port 8765
-```
-
 ### Claude Code / Claude Desktop
-
-Claude Desktop の `claude_desktop_config.json`、または Claude Code の MCP 設定:
 
 ```json
 {
   "mcpServers": {
     "magi": {
       "command": "node",
-      "args": ["C:\\AI\\magi-vscode\\dist\\mcp\\server.js", "--transport", "stdio"]
+      "args": ["<repo>/dist/mcp/server.js", "--transport", "stdio"]
     }
   }
 }
 ```
 
-### Codex CLI / その他のMCPクライアント
+### Codex CLI
 
-`codex` の MCP 設定（`~/.codex/config.toml`）:
+`~/.codex/config.toml`:
 
 ```toml
 [mcp_servers.magi]
 command = "node"
-args = ["C:\\AI\\magi-vscode\\dist\\mcp\\server.js", "--transport", "stdio"]
+args = ["<repo>/dist/mcp/server.js", "--transport", "stdio"]
 ```
 
-HTTPだけを話すクライアントなら、サーバーを起動してURLを渡します:
+### Any HTTP-only client
 
-```powershell
-$env:MAGI_MCP_TOKEN = "任意の長い文字列"   # 非loopbackで公開する場合のみ必須
-node C:\AI\magi-vscode\dist\mcp\server.js --transport http --host 127.0.0.1 --port 8765
+```bash
+export MAGI_MCP_TOKEN="a-long-random-string"   # required for non-loopback binds
+node dist/mcp/server.js --transport http --host 127.0.0.1 --port 8765
 ```
 
 ```
-URL: http://127.0.0.1:8765/mcp
-ヘッダ: Authorization: Bearer <MAGI_MCP_TOKEN>
+URL:    http://127.0.0.1:8765/mcp
+Header: Authorization: Bearer <MAGI_MCP_TOKEN>
 ```
 
-- `--host` がループバック以外なら **`MAGI_MCP_TOKEN` が無いと起動を拒否**します
-- ブラウザからのリクエスト（`Origin` 付き）と、Host がループバックでない
-  リクエストは **403** で拒否します（DNSリバインディング対策）
-- リクエスト本文は 2MB、同時実行は 4 件まで
+Requests carrying an `Origin` header (i.e. from a browser) are rejected, as are
+requests whose `Host` is not loopback — a DNS-rebinding defence.
 
-### 動作確認
+## When to use it
 
-```powershell
-npm run mcp:smoke     # stdio + HTTP で tools/list を確認（LLM呼び出しなし・無料）
-npm run mcp:security  # HTTP認証・Host/Origin・サイズ上限の確認
-npm run mcp:live      # 実際に magi_plan を1回呼ぶ（API課金あり）
-```
-
----
-
-## 安全設計
-
-| 仕組み | 内容 |
+| Task | Worth the cost? |
 |---|---|
-| veto fail-safe | 第二席が応答不能・解析不能なら **REJECT** に倒す（fail-open防止） |
-| **JSON強制** | `response_format: {type:"json_object"}` を既定で送信（3プロバイダとも受理を実測）＋ 非JSON応答は**1回だけ自動リトライ** |
-| **JSON修復** | コードフェンス除去 → 最初の完全なトップレベルオブジェクトのみ採用 → 切り詰めは閉じ補修（`repaired`フラグ付き） |
-| **fail-closed妥当性** | 修復・抽出された応答は `ok` になり得ない。指摘があれば必ず `issues` 以上。未知のseverityは `high` 扱い。vetoは修復応答をABSTAIN/REJECTに倒す |
-| **スキーマ正規化** | `findings` の欠落・型揺れ・`overall` 欠落を補正し、未定義表示を排除 |
-| 自動圧縮 | 60,000文字超のsubjectは45,000文字予算に自動圧縮（見出し・**SECURITY/TODO等の危険コメント**・セキュリティ関連コードを優先保持、省略は正直に明記）。**TypedArrayベースの省メモリ実装**（Naive比メモリ31〜47%削減） |
-| 大きな単一行 | minified入力でも予算を超えず、明示的に切り詰め（圧縮の素通りなし） |
-| 空本文の失敗化 | 本文が空の応答は成功扱いにしない |
-| maxTokensクランプ | 推論モデルは128Kへ、絶対上限は1M |
-| https強制 + allowlist | `http://` は loopback のみ、未知ホストは603拒否 |
-| リダイレクト禁止 | `redirect: "error"` でhttps降格を防止 |
-| Host/Origin検証 | DNS rebinding とブラウザ由来リクエストを拒否 |
-| 入力上限 | ボディ2MB、subject 60K / topic 8K / context 20K |
-| 同時実行制限 | 4件まで、超過は503 |
-| エラー一般化 | クライアントにはコードのみ、詳細はマスクしてログ |
-| キー保護 | SecretStorage、既知キー値の直接置換マスク、上書き時のみ確認 |
-| ヘッダ最小化 | OpenCode用ヘッダは `opencode.ai` 宛だけに送る |
-| MCP HTTP認証 | 非ループバック時はBearerトークン必須 |
+| Code review before a commit or merge | **Yes** |
+| A destructive action you cannot undo | **Yes** — but only then |
+| Design decisions with real trade-offs | Yes |
+| Brainstorming alternatives | Yes |
+| Writing the code itself | No — one model in a tight loop is faster |
+| Debugging with evidence in hand | No — use logs and tests first |
+| Simple questions, typos, mechanical renames | No |
 
-## 開発
+`consult` costs four model requests (three seats plus synthesis); `plan` and
+`review` cost three. Treat it as a **gate for expensive mistakes**, not a
+default tool.
 
-```powershell
-npm run build        # コア + dist/mcp
-npm test             # 135 tests (offline, golden fixtures included)
-npm run mcp:smoke    # stdio + http のプロトコル検証（LLM呼び出しなし）
-npm run mcp:live     # MCP経由で実際に magi_plan を呼ぶ
-npm run smoke        # コアを直接叩くライブ検証
-npm run ci:review    # gated diff review（CI用）
+## Security
+
+The tool sends your source code to third-party models, so the controls matter.
+Implemented:
+
+| Control | Behaviour |
+|---|---|
+| Fail-closed veto | An unavailable or unparseable second seat yields `REJECT` |
+| Fail-closed JSON | Repaired or extracted output can never read as `ok`; unknown severities are treated as `high` |
+| Empty content | Never treated as success |
+| HTTPS + allow-list | Unknown hosts refused; redirects rejected |
+| Host / Origin check | DNS rebinding and browser-originated requests rejected |
+| Input limits | 2 MB body, subject 60 K, topic 8 K, context 20 K characters |
+| Concurrency | 4 in-flight requests, then 503 |
+| Error handling | Generic client errors; masked detail in the log |
+| Secrets | SecretStorage, key-value masking, overwrite confirmation |
+| Headers | OpenCode session headers sent only to `opencode.ai` |
+
+See [SECURITY.md](SECURITY.md) for the full threat model.
+
+## Development
+
+```bash
+npm run build           # core + dist/mcp
+npm test                # 158 offline tests
+npm run mcp:smoke       # protocol check, no LLM calls
+npm run mcp:security    # HTTP auth / Host / Origin / body caps
+npm run compress:bench  # compression profile (node --expose-gc)
+npm run ci:review       # gated diff review for CI
+npm run mcp:live        # real API call (costs money)
 ```
 
-## ライセンス
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the invariants the code must keep,
+and [CHANGELOG.md](CHANGELOG.md) for the change history.
 
-MIT（`LICENSE`）。本プロジェクトは上流リポジトリのコード・文面を含みません。
+## License
+
+[MIT](LICENSE).
