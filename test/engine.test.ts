@@ -93,7 +93,7 @@ describe("magiConsult", () => {
 
     // synthesis call reuses the CASPER config and includes the unit analyses
     const synthBody = JSON.parse(String(calls[3]!.init.body));
-    expect(synthBody.messages[0].content).toContain("統合する");
+    expect(synthBody.messages[0].content).toContain("畳む");
     expect(synthBody.messages[1].content).toContain("## 3ユニットの分析");
     expect(synthBody.messages[1].content).toContain("分析0");
   });

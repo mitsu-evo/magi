@@ -1,0 +1,12 @@
+# Only the built bundle and manifest are needed at runtime.
+node_modules/
+out/**/*.map
+src/
+test/
+scripts/
+tsconfig.json
+esbuild.mjs
+package-lock.json
+.vscodeignore
+*.vsix
+*.log

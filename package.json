@@ -16,11 +16,19 @@
     "ext:package": "npm --prefix extension run package",
     "parity": "node scripts/parity.mjs",
     "smoke": "node scripts/live-smoke.mjs",
-    "ci:review": "node scripts/review-diff.mjs"
+    "ci:review": "node scripts/review-diff.mjs",
+    "mcp:smoke": "node scripts/mcp-smoke.mjs",
+    "mcp:live": "node scripts/mcp-live.mjs",
+    "mcp:diff": "node scripts/mcp-diff.mjs",
+    "mcp": "node dist/mcp/server.js"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
     "typescript": "^5.7.0",
     "vitest": "^2.1.8"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.6.7"
   }
 }
