@@ -15,6 +15,7 @@ import { z } from "zod";
 import type { UnitConfig, UnitId } from "../core/types.js";
 import { magiConsult, magiPlan, magiReview, magiVeto } from "../core/engine.js";
 import { compressSubject } from "../core/compress.js";
+import { defaultEnvFile, updateEnvFileKeys } from "../core/config.js";
 
 export const SERVER_NAME = "magi";
 export const SERVER_VERSION = "1.0.0";
@@ -37,6 +38,16 @@ export interface ToolServerOptions {
   loadConfigs: () => Promise<Record<UnitId, UnitConfig>>;
   /** Per-call timeout applied to every unit. */
   timeoutMs?: number;
+  /**
+   * Config runtime for the `magi_config` tool: invalidates the server's
+   * cached configs after a change. Optional; without it show still works
+   * but set/reload report that they are unavailable.
+   */
+  configRuntime?: {
+    reload: () => void;
+    /** Path of the .env file the server reads; shown to the operator. */
+    envFilePath: string;
+  };
 }
 
 function textResult(payload: unknown) {
@@ -55,10 +66,14 @@ function textResult(payload: unknown) {
 function errorResult(error: unknown) {
   const detail = error instanceof Error ? error.message : String(error);
   const isConfig = /API key is not configured/i.test(detail);
-  const code = isConfig ? "config_error" : "upstream_error";
+  const isUsage =
+    /refusing to write|not configurable|MAX_TOKENS must|JSON_MODE must|set requires|config runtime/i.test(detail);
+  const code = isConfig ? "config_error" : isUsage ? "invalid_arguments" : "upstream_error";
   const message = isConfig
     ? "APIキーが未設定です。MAGI: APIキーを設定 を実行してください。"
-    : "MAGIの呼び出しに失敗しました。詳細はサーバーログを確認してください。";
+    : isUsage
+      ? detail
+      : "MAGIの呼び出しに失敗しました。詳細はサーバーログを確認してください。";
   process.stderr.write(`[magi] tool error (${code}): ${detail.replace(BEARER_PATTERN, "Bearer ***").slice(0, 200)}\n`);
   return {
     isError: true,
@@ -183,5 +198,124 @@ export function createMagiServer(options: ToolServerOptions): McpServer {
     },
   );
 
+  registerConfigTool(server, options);
+
   return server;
+}
+
+/**
+ * Operator-facing settings tool: show the effective (masked) configuration,
+ * change non-secret values in the .env file, and reload the server cache so
+ * changes take effect without restarting the client.
+ */
+function registerConfigTool(server: McpServer, options: ToolServerOptions): void {
+  const ALLOWED_KEY =
+    /^(MELCHIOR|BALTHASAR|CASPER)_(MODEL|BASE_URL|MAX_TOKENS|JSON_MODE)$|^MAGI_ENV_FILE$/;
+  function describeConfig(configs: Record<UnitId, UnitConfig>) {
+    return {
+      units: Object.fromEntries(
+        Object.entries(configs).map(([unit, config]) => [
+          unit,
+          {
+            model: config.model,
+            baseUrl: config.baseUrl,
+            maxTokens: config.maxTokens,
+            jsonMode: Boolean(config.jsonMode),
+            apiKey: "configured",
+          },
+        ]),
+      ),
+    };
+  }
+
+  server.registerTool(
+    "magi_config",
+    {
+      title: "MAGI config (show / set / reload)",
+      description:
+        "MAGIの実効設定を表示・変更する。APIキーはここでは扱わない（.env.local を直接編集するか、" +
+        "VS Code拡張のSecretStorage取り込みを使う）。set の後は自動でリロードされる。",
+      inputSchema: {
+        action: z.enum(["show", "set", "reload"]).describe("show=表示 / set=変更 / reload=再読み込み"),
+        key: z
+          .string()
+          .max(64)
+          .optional()
+          .describe('set用。例: "MELCHIOR_MODEL", "BALTHASAR_JSON_MODE", "CASPER_MAX_TOKENS"'),
+        value: z.string().max(2000).optional().describe("set用の新しい値。"),
+      },
+    },
+    async ({ action, key, value }) => {
+      try {
+        const runtime = options.configRuntime;
+
+        if (action === "set") {
+          if (!runtime) {
+            return errorResult(new Error("config runtime is not available in this invocation"));
+          }
+          if (!key || value === undefined) {
+            return errorResult(new Error('set requires "key" and "value"'));
+          }
+          const normalized = key.toUpperCase();
+          if (normalized.endsWith("_API_KEY")) {
+            return errorResult(
+              new Error(
+                `refusing to write secret key "${normalized}" via model context. ` +
+                  "Edit .env.local directly or use the VS Code extension's SecretStorage import.",
+              ),
+            );
+          }
+          if (!ALLOWED_KEY.test(normalized)) {
+            return errorResult(
+              new Error(
+                `key "${key}" is not configurable here. Allowed: <UNIT>_MODEL, <UNIT>_BASE_URL, ` +
+                  "<UNIT>_MAX_TOKENS, <UNIT>_JSON_MODE, MAGI_ENV_FILE.",
+              ),
+            );
+          }
+          if (normalized.endsWith("_MAX_TOKENS")) {
+            const parsed = Number(value);
+            if (!Number.isFinite(parsed) || parsed < 256 || parsed > 1_048_576) {
+              return errorResult(new Error("MAX_TOKENS must be a number between 256 and 1048576"));
+            }
+          }
+          if (normalized.endsWith("_JSON_MODE")) {
+            if (!["true", "false"].includes(value.toLowerCase())) {
+              return errorResult(new Error('JSON_MODE must be "true" or "false"'));
+            }
+          }
+          const { changed } = updateEnvFileKeys(runtime.envFilePath, { [normalized]: value });
+          runtime.reload();
+          const configs = await options.loadConfigs();
+          return textResult({
+            changed,
+            note: "設定ファイルを更新し、サーバーのキャッシュを再読み込みしました。",
+            ...describeConfig(configs),
+          });
+        }
+
+        if (action === "reload") {
+          if (!runtime) {
+            return errorResult(new Error("config runtime is not available in this invocation"));
+          }
+          runtime.reload();
+          const configs = await options.loadConfigs();
+          return textResult({
+            reloaded: true,
+            ...describeConfig(configs),
+          });
+        }
+
+        // show — works even without the runtime (tests, bare invocations).
+        const configs = await options.loadConfigs();
+        return textResult({
+          envFilePath: runtime?.envFilePath ?? defaultEnvFile(),
+          note: "APIキーの値は表示しない。変更は set（非機密）か .env.local の直接編集で行う。",
+          ...describeConfig(configs),
+        });
+      } catch (error) {
+        return errorResult(error);
+      }
+    },
+  );
 }

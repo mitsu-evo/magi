@@ -13,7 +13,7 @@ import * as path from "node:path";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const serverEntry = path.join(here, "..", "dist", "mcp", "server.js");
-const expectedTools = ["magi_consult", "magi_plan", "magi_review", "magi_veto"];
+const expectedTools = ["magi_config", "magi_consult", "magi_plan", "magi_review", "magi_veto"];
 
 let failures = 0;
 function check(label, ok, detail = "") {
@@ -40,7 +40,12 @@ function check(label, ok, detail = "") {
   for (const tool of tools) {
     const props = Object.keys(tool.inputSchema?.properties ?? {});
     const required = tool.inputSchema?.required ?? [];
-    const wanted = tool.name === "magi_review" ? "subject" : tool.name === "magi_veto" ? "action" : "topic";
+    const wanted =
+      tool.name === "magi_review"
+        ? "subject"
+        : tool.name === "magi_veto" || tool.name === "magi_config"
+          ? "action"
+          : "topic";
     check(`stdio: ${tool.name} schema`, props.includes(wanted) && required.includes(wanted), `props=${props}`);
   }
   await client.close();

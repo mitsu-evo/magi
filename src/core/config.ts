@@ -145,6 +145,65 @@ export function loadUnitConfig(unit: UnitId, options: LoadConfigOptions = {}): U
   };
 }
 
+/**
+ * Updates specific KEY=VALUE entries in a .env file while preserving every
+ * other line (comments, ordering, blank lines). Missing keys are appended.
+ *
+ * API keys are rejected on purpose: they must not travel through model
+ * context. Point users at .env.local editing or the VS Code extension's
+ * SecretStorage import instead.
+ */
+export function updateEnvFileKeys(
+  path: string,
+  entries: Record<string, string>,
+): { changed: string[] } {
+  const keys = Object.keys(entries);
+  if (keys.length === 0) {
+    return { changed: [] };
+  }
+  const invalidKeys = keys.filter((key) => !/^[A-Z][A-Z0-9_]*$/.test(key));
+  if (invalidKeys.length > 0) {
+    throw new Error(`invalid key name(s): ${invalidKeys.join(", ")}`);
+  }
+  // Only _API_KEY is a secret here. Careful: a substring check for "TOKEN"
+  // would also reject *_MAX_TOKENS, which is not sensitive.
+  const secretKeys = keys.filter((key) => key.endsWith("_API_KEY"));
+  if (secretKeys.length > 0) {
+    throw new Error(
+      `refusing to write secret key(s) via this path: ${secretKeys.join(", ")}. ` +
+        "Edit .env.local directly or use the VS Code extension's SecretStorage import.",
+    );
+  }
+
+  const text = fs.existsSync(path) ? fs.readFileSync(path, "utf-8") : "";
+  const lines = text.length === 0 ? [] : text.split(/\r?\n/);
+  const seen = new Set<string>();
+  const out: string[] = [];
+
+  for (const line of lines) {
+    const match = line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=/);
+    if (match && entries[match[1]!] !== undefined) {
+      const key = match[1]!;
+      out.push(`${key}=${entries[key]}`);
+      seen.add(key);
+    } else {
+      out.push(line);
+    }
+  }
+  // Drop trailing blank lines before appending, so new keys sit flush at the
+  // end instead of after stray empty lines.
+  while (out.length > 0 && out[out.length - 1]!.trim() === "") {
+    out.pop();
+  }
+  for (const [key, value] of Object.entries(entries)) {
+    if (!seen.has(key)) {
+      out.push(`${key}=${value}`);
+    }
+  }
+  fs.writeFileSync(path, out.join("\n") + "\n", "utf-8");
+  return { changed: keys };
+}
+
 export function loadUnitConfigs(options: LoadConfigOptions = {}): Record<UnitId, UnitConfig> {
   const units: UnitId[] = ["MELCHIOR", "BALTHASAR", "CASPER"];
   const result = {} as Record<UnitId, UnitConfig>;

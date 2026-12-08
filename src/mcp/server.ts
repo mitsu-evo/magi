@@ -17,7 +17,7 @@ import { parseArgs } from "node:util";
 import { timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, Server } from "node:http";
 import { createMagiServer } from "./tools.js";
-import { loadUnitConfigs } from "../core/config.js";
+import { defaultEnvFile, loadUnitConfigs } from "../core/config.js";
 import type { UnitId, UnitConfig } from "../core/types.js";
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "::1", "localhost"]);
@@ -109,11 +109,20 @@ function parseCli() {
 }
 
 /** Same fallback chain as the core: env vars win over the shared .env file. */
-function makeLoader() {
+function makeLoader(): { load: () => Promise<Record<UnitId, UnitConfig>>; reload: () => void; envFilePath: string } {
   let cached: Record<UnitId, UnitConfig> | undefined;
-  return async (): Promise<Record<UnitId, UnitConfig>> => {
-    cached ??= loadUnitConfigs();
-    return cached;
+  const envFilePath = defaultEnvFile();
+  return {
+    load: async () => {
+      cached ??= loadUnitConfigs();
+      return cached;
+    },
+    // `magi_config set/reload` calls this so .env.local edits take effect
+    // without restarting the MCP client.
+    reload: () => {
+      cached = undefined;
+    },
+    envFilePath,
   };
 }
 
@@ -129,7 +138,12 @@ function checkBearer(header: string | undefined, expected: string): boolean {
 async function runStdio(timeoutMs: number): Promise<void> {
   // Imported lazily so HTTP builds never touch stdio and vice versa.
   const { StdioServerTransport } = await import("@modelcontextprotocol/sdk/server/stdio.js");
-  const server = createMagiServer({ loadConfigs: makeLoader(), timeoutMs });
+  const loader = makeLoader();
+  const server = createMagiServer({
+    loadConfigs: loader.load,
+    timeoutMs,
+    configRuntime: loader,
+  });
   await server.connect(new StdioServerTransport());
   log("stdio transport ready");
 }
@@ -150,7 +164,8 @@ async function runHttp(host: string, port: number, timeoutMs: number): Promise<v
   }
 
   // A single loader for the process lifetime (finding: cache churn per request).
-  const loadConfigs = makeLoader();
+  const loader = makeLoader();
+  const loadConfigs = loader.load;
   let inFlight = 0;
   let shuttingDown = false;
 
@@ -195,7 +210,7 @@ async function runHttp(host: string, port: number, timeoutMs: number): Promise<v
       try {
         // Stateless mode: an McpServer can hold only one transport, so each
         // request gets its own pair and no session state can leak.
-        const server = createMagiServer({ loadConfigs, timeoutMs });
+        const server = createMagiServer({ loadConfigs: loadConfigs, timeoutMs });
         const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
         await server.connect(transport);
         const cleanup = () => {

@@ -106,8 +106,27 @@ node dist/mcp/server.js --transport http --port 8765
 | `magi_plan` | `topic`, `context?` | `{mode, plans[]}` |
 | `magi_review` | `subject`, `focus?` | `{mode, overall, totalFindings, units}` |
 | `magi_veto` | `action`, `context?` | `{mode, verdict, votes}` |
+| `magi_config` | `action` (`show`/`set`/`reload`), `key?`, `value?` | 設定の表示・変更・再読み込み |
 
 The same structures feed the extension's Markdown output.
+
+### Configuring from the chat UI
+
+`magi_config` exposes the settings through the MCP server, so you can manage
+them from any harness by asking in chat:
+
+- "MAGIの設定を見せて" → `magi_config {action:"show"}`
+- "MELCHIORのモデルをXに変えて" → `magi_config {action:"set", key:"MELCHIOR_MODEL", value:"X"}`
+
+Rules: only non-secret keys (`<UNIT>_MODEL`, `<UNIT>_BASE_URL`,
+`<UNIT>_MAX_TOKENS`, `<UNIT>_JSON_MODE`, `MAGI_ENV_FILE`) can be set, changes
+are written to `.env.local` (comments preserved) and the server's config cache
+is reloaded immediately. API keys are **never** accepted through this tool —
+edit `.env.local` directly, or use the VS Code extension's
+`MAGI: .env.local からAPIキーを取り込む` (SecretStorage).
+
+Config file changes are picked up live by OpenCode; use `/reload` if a newly
+added server does not appear.
 
 ## Installing into a harness
 
