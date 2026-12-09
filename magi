@@ -1,0 +1,7 @@
+#!/bin/sh
+# MAGI MCP launcher (POSIX). Keeps client configs stable while the entry point
+# is dist/mcp/server.js. The Windows equivalent is magi.cmd.
+#   stdio (default): ./magi
+#   http:            ./magi --transport http --port 8765
+DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+exec node "$DIR/dist/mcp/server.js" "$@"

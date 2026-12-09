@@ -99,6 +99,14 @@ synthesis), `plan` and `review` three. See [3.3 When to use it](#33-when-to-use-
 ```bash
 git clone <this repo>
 cd magi
+./install.sh               # macOS / Linux / WSL / Git Bash
+# options: --with-extension  --test  --check  --dir <path>
+```
+
+`install.sh` installs dependencies, builds, and creates `.env.local` from the
+example when missing (`--check` = dry run). To do it manually:
+
+```bash
 npm install
 npm install --prefix extension
 npm run build
