@@ -135,7 +135,15 @@ npm run mcp:security # HTTP認証 / Host / Origin / ボディ上限
 
 ### 2.5 VS Code 拡張機能
 
+ビルド済みパッケージが [`magi-setup/magi.vsix`](magi-setup/magi.vsix) に同梱されています。
+`code` CLI が PATH にあれば、`magi-setup/install.sh` と
+`magi-setup/magi-setup.ps1` が自動で導入します
+（無効化: `--skip-extension` / `-SkipExtension`）。
+
 ```bash
+code --install-extension magi-setup/magi.vsix   # または VS Code > 拡張機能 > ... > VSIX からインストール
+
+# ソースから作り直す場合:
 npm run ext:package
 code --install-extension extension/magi-0.2.1.vsix
 ```

@@ -140,7 +140,14 @@ npm run mcp:security # HTTP auth / Host / Origin / body caps
 
 ### 2.5 VS Code extension
 
+A prebuilt package ships in [`magi-setup/magi.vsix`](magi-setup/magi.vsix).
+`magi-setup/install.sh` and `magi-setup/magi-setup.ps1` install it automatically
+when the `code` CLI is on PATH (`--skip-extension` / `-SkipExtension` to opt out).
+
 ```bash
+code --install-extension magi-setup/magi.vsix   # or: VS Code > Extensions > ... > Install from VSIX
+
+# rebuild from source instead:
 npm run ext:package
 code --install-extension extension/magi-0.2.1.vsix
 ```
