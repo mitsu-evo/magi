@@ -10,12 +10,33 @@ export {
   ABSOLUTE_MAX_TOKENS,
   REASONING_MIN_MAX_TOKENS,
   clampMaxTokens,
+  PROFILE_NAME_PATTERN,
+  validateProfileName,
+  parseProfileList,
+  profileConfigKey,
+  configuredDefaultProfile,
+  rawDefaultProfile,
+  resolveProfileName,
+  listProfiles,
+  normalizeEndpoint,
+  redactEndpoint,
+  loadConfigSnapshot,
+  inspectUnitConfig,
+  summarizeProfiles,
+  removeEnvFileKeys,
   loadUnitConfig,
   loadUnitConfigs,
 } from "./core/config.js";
 export { compressSubject, DEFAULT_SUBJECT_BUDGET } from "./core/compress.js";
 export type { CompressOptions } from "./core/compress.js";
-export type { LoadConfigOptions } from "./core/config.js";
+export type {
+  ConfigValueOrigin,
+  LoadConfigOptions,
+  LoadedConfigSnapshot,
+  ProfileSummary,
+  UnitConfigOrigins,
+  UnitConfigPreview,
+} from "./core/config.js";
 export {
   ROLE_PROMPT,
   CONSULT_SYSTEM_EXTRA,

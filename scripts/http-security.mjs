@@ -9,7 +9,9 @@
  *   node scripts/http-security.mjs
  */
 import { spawn } from "node:child_process";
+import * as fs from "node:fs";
 import * as http from "node:http";
+import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -27,8 +29,8 @@ function check(label, ok, detail = "") {
   }
 }
 
-async function startServer(env) {
-  const child = spawn(process.execPath, [entry, "--transport", "http", "--port", String(port)], {
+async function startServer(env, extraArgs = []) {
+  const child = spawn(process.execPath, [entry, "--transport", "http", "--port", String(port), ...extraArgs], {
     stdio: ["ignore", "pipe", "pipe"],
     env: { ...process.env, ...env },
   });
@@ -69,6 +71,29 @@ const toolsList = JSON.stringify({
       body: toolsList,
     });
     check("accepts a normal MCP client request", ok.status === 200, `status=${ok.status}`);
+
+    const configSet = await fetch(`${base}/mcp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: {
+          name: "magi_config",
+          arguments: { action: "set", key: "MELCHIOR_MODEL", value: "must-not-write" },
+        },
+      }),
+    });
+    const configBody = await configSet.text();
+    check(
+      "HTTP config writes are disabled by default",
+      configSet.status === 200 && configBody.includes("config writes are disabled"),
+      `status=${configSet.status}`,
+    );
 
     // Node's fetch refuses to override Host, so test with a raw http request.
     const badHostStatus = await new Promise((resolve, reject) => {
@@ -145,6 +170,55 @@ const toolsList = JSON.stringify({
     check("accepts the correct bearer token", good.status === 200, `status=${good.status}`);
   } finally {
     child.kill();
+  }
+}
+
+// --- explicit config-write opt-in -----------------------------------------
+{
+  await new Promise((r) => setTimeout(r, 300));
+  const envFile = path.join(os.tmpdir(), `magi-http-config-${Date.now()}.env`);
+  fs.writeFileSync(
+    envFile,
+    [
+      "MELCHIOR_API_KEY=test-m",
+      "BALTHASAR_API_KEY=test-b",
+      "CASPER_API_KEY=test-c",
+      "MELCHIOR_MODEL=before",
+      "",
+    ].join("\n"),
+    "utf-8",
+  );
+  const child = await startServer(
+    { MAGI_MCP_TOKEN: "", MAGI_ENV_FILE: envFile },
+    ["--allow-config-write"],
+  );
+  try {
+    const response = await fetch(`http://127.0.0.1:${port}/mcp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: {
+          name: "magi_config",
+          arguments: { action: "set", key: "MELCHIOR_MODEL", value: "after" },
+        },
+      }),
+    });
+    await response.text();
+    check(
+      "HTTP config writes work with explicit --allow-config-write",
+      response.status === 200 && fs.readFileSync(envFile, "utf-8").includes("MELCHIOR_MODEL=after"),
+      `status=${response.status}`,
+    );
+  } finally {
+    child.kill();
+    fs.unlinkSync(envFile);
+    await new Promise((r) => setTimeout(r, 300));
   }
 }
 

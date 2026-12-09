@@ -15,6 +15,8 @@ export interface UiSession {
   sessionId: string;
   mode: string;
   topic: string;
+  /** Named profile used for this run; empty/undefined means the base config. */
+  profile?: string;
   startedAt: string;
   finishedAt?: string;
   units: Record<string, { state: string; model?: string }>;
@@ -29,6 +31,10 @@ export interface UiSession {
 
 export interface UiDefaults {
   mode: string;
+  /** Selected named profile; an empty string means the legacy/base config. */
+  profile: string;
+  /** Profiles registered in MAGI_PROFILES. */
+  profiles: string[];
   participants: string[];
   /** Per-unit provider reasoning effort (low/high/max…), keyed by unit. */
   reasoning: Record<string, string>;
@@ -201,6 +207,7 @@ const STYLES = `
     background: var(--vscode-dropdown-background);
     color: var(--vscode-dropdown-foreground);
   }
+  #profile { max-width: 148px; }
   .iconbtn:hover { background-color: var(--vscode-toolbar-hoverBackground); }
   select.iconbtn:hover { background-color: var(--vscode-toolbar-hoverBackground); }
   .send { font-family: var(--vscode-font-family); font-size: 0.82em; font-weight: 600;
@@ -292,6 +299,7 @@ const SCRIPT = `
       '<div class="meta">' + esc(MODE_LABEL[session.mode] || session.mode) + ' ・ ' +
       esc(String(session.startedAt || "").replace("T", " ").slice(0, 19)) +
       (finished ? " ・ 完了" : " ・ 実行中") +
+      (session.profile ? ' ・ プロファイル: ' + esc(session.profile) : "") +
       (session.participantCount && session.participantCount < 3
         ? ' ・ ' + session.participantCount + '/3席'
         : "") +
@@ -506,11 +514,13 @@ const SCRIPT = `
     submitPending = true;
     $("send").disabled = true;
     const modeEl = $("mode");
+    const profileEl = $("profile");
     vscode.postMessage({
       command: "submit",
       topic: text,
       // Read the control's live value: S may lag behind the user's last pick.
       mode: modeEl ? modeEl.value : (S ? S.defaults.mode : "consult"),
+      profile: profileEl ? profileEl.value : (S ? S.defaults.profile : ""),
       participants: participants,
       models: models,
       efforts: effort,
@@ -529,6 +539,36 @@ const SCRIPT = `
     if (!S) return;
     S.defaults.mode = mode;
     vscode.postMessage({ command: "defaults", mode: mode });
+  }
+
+  function renderProfiles() {
+    const el = $("profile");
+    if (!el || !S) return;
+    if (document.activeElement === el) return;
+    const selected = S.defaults.profile || "";
+    const names = (S.defaults.profiles || []).slice();
+    el.innerHTML = "";
+    const base = document.createElement("option");
+    base.value = "";
+    base.textContent = "プロファイル: 基底";
+    el.appendChild(base);
+    for (const name of names) {
+      const opt = document.createElement("option");
+      opt.value = name;
+      opt.textContent = "プロファイル: " + name;
+      el.appendChild(opt);
+    }
+    // Keep a selected profile visible if the registry was edited concurrently.
+    if (selected && !names.includes(selected)) {
+      const opt = document.createElement("option");
+      opt.value = selected;
+      opt.textContent = "プロファイル: " + selected + "（未登録）";
+      el.appendChild(opt);
+    }
+    el.value = selected;
+    el.title = names.length > 0
+      ? "プロファイル（MAGI_PROFILES: " + names.join(", ") + "）"
+      : "プロファイル（MAGI_PROFILES が未設定）";
   }
 
   function renderModels() {
@@ -594,6 +634,9 @@ const SCRIPT = `
     $("new-session").addEventListener("click", () => vscode.postMessage({ command: "newSession" }));
     $("mode").addEventListener("change", () => {
       vscode.postMessage({ command: "defaults", mode: $("mode").value });
+    });
+    $("profile").addEventListener("change", () => {
+      vscode.postMessage({ command: "defaults", profile: $("profile").value });
     });
     for (const key of ["melchior", "balthasar", "casper"]) {
       const modelEl = $("model-" + key);
@@ -671,6 +714,7 @@ const SCRIPT = `
         el.value = isSupported ? (efforts[key.toUpperCase()] || "default") : "default";
       }
     }
+    renderProfiles();
     renderModels();
     const modeEl = $("mode");
     if (modeEl && document.activeElement !== modeEl) {
@@ -773,6 +817,9 @@ export function buildLiveHtml(): string {
         <option value="plan">立案</option>
         <option value="review">審査</option>
         <option value="veto">否決</option>
+      </select>
+      <select class="iconbtn" id="profile" title="プロファイル">
+        <option value="">プロファイル: 基底</option>
       </select>
       <button class="iconbtn" id="history" title="履歴">履歴</button>
       <button class="iconbtn" id="log" title="ログ">ログ</button>

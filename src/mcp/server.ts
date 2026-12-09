@@ -12,13 +12,31 @@
  * Usage:
  *   node dist/mcp/server.js [--transport stdio|http] [--port 8765]
  *                           [--host 127.0.0.1] [--timeout 180000]
+ *                           [--allow-config-write]
+ *
+ * HTTP is read-only for magi_config unless --allow-config-write is explicit:
+ * a shared HTTP endpoint must not let one client rewrite every client's .env.
  */
 import { parseArgs } from "node:util";
 import { timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, Server } from "node:http";
 import { createMagiServer } from "./tools.js";
 import { live } from "../core/live.js";
-import { defaultEnvFile, loadUnitConfigs } from "../core/config.js";
+import {
+  configuredDefaultProfile,
+  configuredDefaultProfiles,
+  defaultEnvFile,
+  listProfiles,
+  loadConfigSnapshot,
+  rawDefaultProfile,
+  resolveProfileName,
+  summarizeProfiles,
+} from "../core/config.js";
+import type {
+  LoadedConfigSnapshot,
+  ProfileSummary,
+  UnitConfigOrigins,
+} from "../core/config.js";
 import type { UnitId, UnitConfig } from "../core/types.js";
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "::1", "localhost"]);
@@ -89,6 +107,7 @@ function parseCli() {
       port: { type: "string", default: "8765" },
       host: { type: "string", default: "127.0.0.1" },
       timeout: { type: "string", default: "180000" },
+      "allow-config-write": { type: "boolean", default: false },
       help: { type: "boolean", default: false },
     },
     allowPositionals: false,
@@ -106,25 +125,81 @@ function parseCli() {
   if (!Number.isFinite(timeoutMs) || timeoutMs < 10_000) {
     throw new Error(`--timeout must be >= 10000 ms (got: ${values.timeout})`);
   }
-  return { transport, port, host: String(values.host), timeoutMs, help: Boolean(values.help) };
+  return {
+    transport,
+    port,
+    host: String(values.host),
+    timeoutMs,
+    allowConfigWrite: Boolean(values["allow-config-write"]),
+    help: Boolean(values.help),
+  };
 }
 
-/** Same fallback chain as the core: env vars win over the shared .env file. */
-function makeLoader(): { load: () => Promise<Record<UnitId, UnitConfig>>; reload: () => void; envFilePath: string } {
-  let cached: Record<UnitId, UnitConfig> | undefined;
+/** Profile-aware cache; each deliberation receives one immutable config object. */
+function makeLoader(): {
+  load: (profile?: string) => Promise<Record<UnitId, UnitConfig>>;
+  reload: () => void;
+  envFilePath: string;
+  listProfiles: () => string[];
+  resolveProfile: (profile?: string) => string | undefined;
+  defaultProfile: () => string | undefined;
+  rawDefaultProfile: () => string | undefined;
+  defaultProfiles: () => string[];
+  loadBaseConfigs: () => Promise<Record<UnitId, UnitConfig>>;
+  origins: (profile?: string) => Record<UnitId, UnitConfigOrigins>;
+  baseOrigins: () => Record<UnitId, UnitConfigOrigins>;
+  profileSummaries: () => ProfileSummary[];
+  env: () => Record<string, string | undefined>;
+} {
+  let cached = new Map<string, LoadedConfigSnapshot>();
   const envFilePath = defaultEnvFile();
+  const sourceOptions = { envFile: envFilePath };
+  const snapshot = (profile?: string, useDefault = true): LoadedConfigSnapshot => {
+    // Names beginning with "_" are reserved cache keys and cannot collide with
+    // a valid profile name (those start with a letter). Undefined is resolved
+    // together with the config read, so one cache miss uses one file snapshot.
+    const cacheKey = useDefault ? profile ?? "__default__" : "__base__";
+    let loaded = cached.get(cacheKey);
+    if (!loaded) {
+      loaded = loadConfigSnapshot(
+        { ...sourceOptions, ...(useDefault && profile ? { profile } : {}) },
+        useDefault,
+      );
+      cached.set(cacheKey, loaded);
+    }
+    return loaded;
+  };
   return {
-    load: async () => {
-      cached ??= loadUnitConfigs();
-      return cached;
-    },
-    // `magi_config set/reload` calls this so .env.local edits take effect
-    // without restarting the MCP client.
+    load: async (profile?: string) => snapshot(profile).configs,
+    loadBaseConfigs: async () => snapshot(undefined, false).configs,
+    // Swap the Map instead of mutating configs already borrowed by a running
+    // deliberation. A reload affects new calls; in-flight calls finish intact.
     reload: () => {
-      cached = undefined;
+      cached = new Map();
     },
     envFilePath,
+    listProfiles: () => listProfiles(sourceOptions),
+    resolveProfile: (profile?: string) => resolveProfileName(profile, sourceOptions),
+    defaultProfile: () => configuredDefaultProfile(sourceOptions),
+    rawDefaultProfile: () => rawDefaultProfile(sourceOptions),
+    defaultProfiles: () => configuredDefaultProfiles(sourceOptions),
+    origins: (profile?: string) => snapshot(profile).origins,
+    baseOrigins: () => snapshot(undefined, false).origins,
+    profileSummaries: () => summarizeProfiles(sourceOptions),
+    env: () => process.env,
   };
+}
+
+function warnProfileConfiguration(loader: ReturnType<typeof makeLoader>): void {
+  try {
+    const profile = loader.defaultProfile();
+    if (profile && !loader.listProfiles().includes(profile)) {
+      log(`warning: MAGI_PROFILE="${profile}" is not registered in MAGI_PROFILES`);
+    }
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    log(`warning: default profile is invalid: ${detail}`);
+  }
 }
 
 function checkBearer(header: string | undefined, expected: string): boolean {
@@ -140,16 +215,23 @@ async function runStdio(timeoutMs: number): Promise<void> {
   // Imported lazily so HTTP builds never touch stdio and vice versa.
   const { StdioServerTransport } = await import("@modelcontextprotocol/sdk/server/stdio.js");
   const loader = makeLoader();
+  warnProfileConfiguration(loader);
   const server = createMagiServer({
     loadConfigs: loader.load,
     timeoutMs,
+    allowConfigWrite: true,
     configRuntime: loader,
   });
   await server.connect(new StdioServerTransport());
   log("stdio transport ready");
 }
 
-async function runHttp(host: string, port: number, timeoutMs: number): Promise<void> {
+async function runHttp(
+  host: string,
+  port: number,
+  timeoutMs: number,
+  allowConfigWrite: boolean,
+): Promise<void> {
   const { createServer } = await import("node:http");
   const { StreamableHTTPServerTransport } = await import(
     "@modelcontextprotocol/sdk/server/streamableHttp.js"
@@ -166,6 +248,7 @@ async function runHttp(host: string, port: number, timeoutMs: number): Promise<v
 
   // A single loader for the process lifetime (finding: cache churn per request).
   const loader = makeLoader();
+  warnProfileConfiguration(loader);
   const loadConfigs = loader.load;
   let inFlight = 0;
   let shuttingDown = false;
@@ -223,7 +306,12 @@ async function runHttp(host: string, port: number, timeoutMs: number): Promise<v
       try {
         // Stateless mode: an McpServer can hold only one transport, so each
         // request gets its own pair and no session state can leak.
-        const server = createMagiServer({ loadConfigs: loadConfigs, timeoutMs });
+        const server = createMagiServer({
+          loadConfigs,
+          timeoutMs,
+          allowConfigWrite,
+          configRuntime: loader,
+        });
         const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
         await server.connect(transport);
         const cleanup = () => {
@@ -272,13 +360,16 @@ async function runHttp(host: string, port: number, timeoutMs: number): Promise<v
 async function main(): Promise<void> {
   const cli = parseCli();
   if (cli.help) {
-    log("usage: node dist/mcp/server.js [--transport stdio|http] [--port 8765] [--host 127.0.0.1]");
+    log(
+      "usage: node dist/mcp/server.js [--transport stdio|http] [--port 8765] " +
+        "[--host 127.0.0.1] [--timeout 180000] [--allow-config-write]",
+    );
     return;
   }
   if (cli.transport === "stdio") {
     await runStdio(cli.timeoutMs);
   } else {
-    await runHttp(cli.host, cli.port, cli.timeoutMs);
+    await runHttp(cli.host, cli.port, cli.timeoutMs, cli.allowConfigWrite);
   }
 }
 

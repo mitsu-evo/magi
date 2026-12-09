@@ -17,6 +17,8 @@ export interface ResolveOptions {
   log?: (line: string) => void;
   /** Resolve ${workspaceFolder} / relative envFile paths (finding #10). */
   resolvePath?: (p: string) => string;
+  /** Named MCP profile from the MAGI window. Omit for the legacy/base config. */
+  profile?: string;
 }
 
 export const SECRET_KEYS: Record<UnitId, string> = {
@@ -90,7 +92,10 @@ export async function resolveUnitConfigs(
     const lower = unit.toLowerCase();
     let fromEnv: UnitConfig | undefined;
     try {
-      fromEnv = loadUnitConfig(unit, { envFile });
+      fromEnv = loadUnitConfig(unit, {
+        envFile,
+        ...(options.profile ? { profile: options.profile } : {}),
+      });
     } catch {
       fromEnv = undefined;
     }

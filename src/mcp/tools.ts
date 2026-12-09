@@ -18,7 +18,23 @@ import { magiConsult, magiPlan, magiReview, magiVeto } from "../core/engine.js";
 import type { MagiCallOptions } from "../core/engine.js";
 import { live } from "../core/live.js";
 import { compressSubject } from "../core/compress.js";
-import { defaultEnvFile, updateEnvFileKeys } from "../core/config.js";
+import {
+  configuredDefaultProfile,
+  configuredDefaultProfiles,
+  defaultEnvFile,
+  listProfiles,
+  parseProfileList,
+  PROFILE_NAME_PATTERN,
+  profileConfigKey,
+  rawDefaultProfile,
+  redactEndpoint,
+  removeEnvFileKeys,
+  resolveProfileName,
+  summarizeProfiles,
+  updateEnvFileKeys,
+  validateProfileName,
+} from "../core/config.js";
+import type { ProfileSummary, UnitConfigOrigins } from "../core/config.js";
 import { SNIPPET_TARGETS, httpUrl, mcpSnippet } from "../core/snippets.js";
 import type { SnippetTarget } from "../core/snippets.js";
 import * as nodePath from "node:path";
@@ -44,9 +60,11 @@ const BEARER_PATTERN = /Bearer\s+\S+/gi;
 
 export interface ToolServerOptions {
   /** Resolves unit configs lazily so a config error is reported per call. */
-  loadConfigs: () => Promise<Record<UnitId, UnitConfig>>;
+  loadConfigs: (profile?: string) => Promise<Record<UnitId, UnitConfig>>;
   /** Per-call timeout applied to every unit. */
   timeoutMs?: number;
+  /** Mutating magi_config actions are disabled by default on shared HTTP. */
+  allowConfigWrite?: boolean;
   /**
    * Config runtime for the `magi_config` tool: invalidates the server's
    * cached configs after a change. Optional; without it show still works
@@ -56,7 +74,168 @@ export interface ToolServerOptions {
     reload: () => void;
     /** Path of the .env file the server reads; shown to the operator. */
     envFilePath: string;
+    listProfiles?: () => string[];
+    resolveProfile?: (profile?: string) => string | undefined;
+    defaultProfile?: () => string | undefined;
+    rawDefaultProfile?: () => string | undefined;
+    defaultProfiles?: () => string[];
+    loadBaseConfigs?: () => Promise<Record<UnitId, UnitConfig>>;
+    origins?: (profile?: string) => Record<UnitId, UnitConfigOrigins>;
+    baseOrigins?: () => Record<UnitId, UnitConfigOrigins>;
+    profileSummaries?: () => ProfileSummary[];
+    env?: () => Record<string, string | undefined>;
   };
+}
+
+const profileSchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .regex(new RegExp(PROFILE_NAME_PATTERN))
+  .describe("使用する設定プロファイル。省略時は MAGI_PROFILE、未設定なら従来設定。");
+
+function availableProfiles(options: ToolServerOptions): string[] {
+  const runtime = options.configRuntime;
+  if (runtime?.listProfiles) {
+    return runtime.listProfiles();
+  }
+  return runtime ? listProfiles({ envFile: runtime.envFilePath }) : [];
+}
+
+function selectedProfile(options: ToolServerOptions, profile?: string): string | undefined {
+  const runtime = options.configRuntime;
+  if (runtime?.resolveProfile) {
+    return runtime.resolveProfile(profile);
+  }
+  if (runtime) {
+    return resolveProfileName(profile, { envFile: runtime.envFilePath });
+  }
+  return profile === undefined ? undefined : validateProfileName(profile);
+}
+
+function defaultProfileName(options: ToolServerOptions): string | undefined {
+  const runtime = options.configRuntime;
+  if (runtime?.defaultProfile) {
+    return runtime.defaultProfile();
+  }
+  return runtime ? configuredDefaultProfile({ envFile: runtime.envFilePath }) : undefined;
+}
+
+function rawDefaultProfileName(options: ToolServerOptions): string | undefined {
+  const runtime = options.configRuntime;
+  if (runtime?.rawDefaultProfile) {
+    return runtime.rawDefaultProfile();
+  }
+  return runtime ? rawDefaultProfile({ envFile: runtime.envFilePath }) : undefined;
+}
+
+function allDefaultProfileNames(options: ToolServerOptions): string[] {
+  const runtime = options.configRuntime;
+  if (runtime?.defaultProfiles) {
+    return runtime.defaultProfiles();
+  }
+  return runtime ? configuredDefaultProfiles({ envFile: runtime.envFilePath }) : [];
+}
+
+function profileError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function profileMetadata(
+  options: ToolServerOptions,
+  profile?: string,
+  tolerant = false,
+): {
+  profile: string;
+  defaultProfile: string;
+  availableProfiles: string[];
+  defaultProfileError?: string;
+  profileError?: string;
+  registryError?: string;
+} {
+  let active: string | undefined;
+  let activeError: string | undefined;
+  try {
+    active = selectedProfile(options, profile);
+  } catch (error) {
+    if (!tolerant) {
+      throw error;
+    }
+    activeError = profileError(error);
+  }
+
+  let rawDefault: string | undefined;
+  let defaultError: string | undefined;
+  try {
+    rawDefault = rawDefaultProfileName(options);
+    if (rawDefault && profile === undefined) {
+      selectedProfile(options);
+    }
+  } catch (error) {
+    defaultError = profileError(error);
+    if (!tolerant) {
+      throw error;
+    }
+  }
+
+  let available: string[] = [];
+  let registryError: string | undefined;
+  try {
+    available = availableProfiles(options);
+  } catch (error) {
+    if (!tolerant) {
+      throw error;
+    }
+    registryError = profileError(error);
+  }
+
+  return {
+    profile: active ?? (tolerant && rawDefault ? "unresolved" : "legacy"),
+    defaultProfile: rawDefault ?? "legacy",
+    availableProfiles: available,
+    ...(defaultError ? { defaultProfileError: defaultError } : {}),
+    ...(activeError ? { profileError: activeError } : {}),
+    ...(registryError ? { registryError } : {}),
+  };
+}
+
+function requiredRuntime(options: ToolServerOptions) {
+  const runtime = options.configRuntime;
+  if (!runtime) {
+    throw new Error("config runtime is not available in this invocation");
+  }
+  return runtime;
+}
+
+/** Refuse silent fallback when an embedding loader cannot select profiles. */
+async function loadConfigsForProfile(
+  options: ToolServerOptions,
+  profile?: string,
+): Promise<Record<UnitId, UnitConfig>> {
+  if (!profile) {
+    return options.loadConfigs();
+  }
+  const runtime = options.configRuntime;
+  if (!runtime?.resolveProfile) {
+    throw new Error("config runtime does not support named profiles");
+  }
+  const resolved = runtime.resolveProfile(profile);
+  return options.loadConfigs(resolved);
+}
+
+function configOrigins(
+  options: ToolServerOptions,
+  profile?: string,
+  base = false,
+): { origins?: Record<UnitId, UnitConfigOrigins>; error?: string } {
+  try {
+    const runtime = options.configRuntime;
+    return {
+      origins: base ? runtime?.baseOrigins?.() : runtime?.origins?.(profile),
+    };
+  } catch (error) {
+    return { error: profileError(error) };
+  }
 }
 
 function textResult(payload: unknown) {
@@ -76,7 +255,7 @@ function errorResult(error: unknown) {
   const detail = error instanceof Error ? error.message : String(error);
   const isConfig = /API key is not configured/i.test(detail);
   const isUsage =
-    /refusing to write|not configurable|MAX_TOKENS must|JSON_MODE must|set requires|config runtime/i.test(detail);
+    /refusing to write|not configurable|MAX_TOKENS must|JSON_MODE must|set requires|config runtime|invalid profile|unknown profile|profile BASE_URL|changes BASE_URL without|sets API_KEY without|MAGI_PROFILES must retain|MAGI_PROFILE before|MAGI_PROFILE has an invalid name|config writes are disabled|does not support named profiles|shadows \.env\.local|cannot target a profile|target is only valid|newline-containing value|locked by another writer|invalid key name|refusing to write secret key/i.test(detail);
   const code = isConfig ? "config_error" : isUsage ? "invalid_arguments" : "upstream_error";
   const message = isConfig
     ? "APIキーが未設定です。MAGI: APIキーを設定 を実行してください。"
@@ -155,15 +334,16 @@ export function createMagiServer(options: ToolServerOptions): McpServer {
           .max(64)
           .optional()
           .describe("ライブ表示のセッションID（省略時は自動採番）。並列実行時に区別するために使う。"),
+        profile: profileSchema.optional(),
         participants: z
           .array(z.enum(["MELCHIOR", "BALTHASAR", "CASPER"]))
           .optional()
           .describe("参加させるユニット（省略時は全3席）。"),
       },
     },
-    async ({ topic, context, sessionId, participants }) => {
+    async ({ topic, context, sessionId, participants, profile }) => {
       try {
-        const configs = await options.loadConfigs();
+        const configs = await loadConfigsForProfile(options, profile);
         const withLive = liveOptions("consult", topic, sessionId);
         return textResult(
           await withLive(configs, (opts) => magiConsult(configs, topic, context ?? "", opts), participants),
@@ -191,15 +371,16 @@ export function createMagiServer(options: ToolServerOptions): McpServer {
           .optional()
           .describe("既存コードや制約の要約（20000文字まで）。"),
         sessionId: z.string().max(64).optional().describe("ライブ表示のセッションID（省略時は自動採番）。"),
+        profile: profileSchema.optional(),
         participants: z
           .array(z.enum(["MELCHIOR", "BALTHASAR", "CASPER"]))
           .optional()
           .describe("参加させるユニット（省略時は全3席）。"),
       },
     },
-    async ({ topic, context, sessionId, participants }) => {
+    async ({ topic, context, sessionId, participants, profile }) => {
       try {
-        const configs = await options.loadConfigs();
+        const configs = await loadConfigsForProfile(options, profile);
         const withLive = liveOptions("plan", topic, sessionId);
         return textResult(
           await withLive(configs, (opts) => magiPlan(configs, topic, context ?? "", opts), participants),
@@ -223,15 +404,16 @@ export function createMagiServer(options: ToolServerOptions): McpServer {
           .describe("査定対象。コード本体・diff・設計の要約（60000文字まで）。"),
         focus: z.string().max(2_000).optional().describe("特に見てほしい観点。"),
         sessionId: z.string().max(64).optional().describe("ライブ表示のセッションID（省略時は自動採番）。"),
+        profile: profileSchema.optional(),
         participants: z
           .array(z.enum(["MELCHIOR", "BALTHASAR", "CASPER"]))
           .optional()
           .describe("参加させるユニット（省略時は全3席）。"),
       },
     },
-    async ({ subject, focus, sessionId, participants }) => {
+    async ({ subject, focus, sessionId, participants, profile }) => {
       try {
-        const configs = await options.loadConfigs();
+        const configs = await loadConfigsForProfile(options, profile);
         // Oversized subjects starve the reasoning budget (measured), so they
         // are compressed automatically instead of failing.
         const compressed = compressSubject(subject);
@@ -259,15 +441,16 @@ export function createMagiServer(options: ToolServerOptions): McpServer {
           .optional()
           .describe("対象範囲・影響・取り消し可否。"),
         sessionId: z.string().max(64).optional().describe("ライブ表示のセッションID（省略時は自動採番）。"),
+        profile: profileSchema.optional(),
         participants: z
           .array(z.enum(["MELCHIOR", "BALTHASAR", "CASPER"]))
           .optional()
           .describe("参加させるユニット（省略時は全3席）。"),
       },
     },
-    async ({ action, context, sessionId, participants }) => {
+    async ({ action, context, sessionId, participants, profile }) => {
       try {
-        const configs = await options.loadConfigs();
+        const configs = await loadConfigsForProfile(options, profile);
         const session = sessionId?.trim() || live.newSessionId();
         const withLive = liveOptions("veto", action, session);
         const result = await withLive(
@@ -315,20 +498,37 @@ export function createMagiServer(options: ToolServerOptions): McpServer {
  */
 function registerConfigTool(server: McpServer, options: ToolServerOptions): void {
   const ALLOWED_KEY =
-    /^(MELCHIOR|BALTHASAR|CASPER)_(MODEL|BASE_URL|MAX_TOKENS|JSON_MODE)$|^MAGI_ENV_FILE$/;
-  function describeConfig(configs: Record<UnitId, UnitConfig>) {
+    /^(?:(?:MELCHIOR|BALTHASAR|CASPER)_(?:MODEL|BASE_URL|MAX_TOKENS|JSON_MODE|API_KEY)|MAGI_ENV_FILE|MAGI_PROFILE|MAGI_PROFILES)$/;
+  function describeConfig(
+    configs: Record<UnitId, UnitConfig>,
+    origins?: Record<UnitId, UnitConfigOrigins>,
+  ) {
     return {
       units: Object.fromEntries(
-        Object.entries(configs).map(([unit, config]) => [
-          unit,
-          {
-            model: config.model,
-            baseUrl: config.baseUrl,
-            maxTokens: config.maxTokens,
-            jsonMode: Boolean(config.jsonMode),
-            apiKey: "configured",
-          },
-        ]),
+        Object.entries(configs).map(([unit, config]) => {
+          const typedUnit = unit as UnitId;
+          return [
+            unit,
+            {
+              model: config.model,
+              baseUrl: redactEndpoint(config.baseUrl),
+              maxTokens: config.maxTokens,
+              jsonMode: Boolean(config.jsonMode),
+              apiKey: "configured",
+              ...(origins
+                ? {
+                    sources: {
+                      model: origins[typedUnit].model,
+                      baseUrl: origins[typedUnit].baseUrl,
+                      maxTokens: origins[typedUnit].maxTokens,
+                      jsonMode: origins[typedUnit].jsonMode,
+                      apiKey: origins[typedUnit].apiKey,
+                    },
+                  }
+                : {}),
+            },
+          ];
+        }),
       ),
     };
   }
@@ -336,15 +536,24 @@ function registerConfigTool(server: McpServer, options: ToolServerOptions): void
   server.registerTool(
     "magi_config",
     {
-      title: "MAGI config (show / set / reload)",
+      title: "MAGI config (profiles / show / set / reload)",
       description:
-        "MAGIの実効設定を表示・変更する。APIキーはここでは扱わない（.env.local を直接編集するか、" +
-        "VS Code拡張のSecretStorage取り込みを使う）。set の後は自動でリロードされる。" +
-        "snippet では OpenCode/Claude/Codex 等へ貼り付ける導入用設定を生成する。",
+        "常用: show（実効設定と由来）。一覧: profiles。変更: set。導入設定: snippet。" +
+        "set は既定で現在の既定プロファイルへ書き、基底は target:\"base\"。value:\"\" はキー削除、" +
+        "MAGI_PROFILE はレガシー復帰。APIキーの値は書き込めないが、value:\"\" で安全に削除できる。" +
+        "プロファイルの URL/APIキー対は .env.local で直接設定する。HTTPは既定で読み取り専用。",
       inputSchema: {
         action: z
-          .enum(["show", "set", "reload", "snippet"])
-          .describe("show=表示 / set=変更 / reload=再読み込み / snippet=導入用設定の生成"),
+          .enum(["profiles", "show", "set", "reload", "snippet"])
+          .describe("profiles=一覧 / show=表示 / set=変更 / reload=再読み込み / snippet=導入用設定の生成"),
+        profile: profileSchema.optional(),
+        target: z
+          .enum(["active", "base"])
+          .optional()
+          .describe(
+            "setの書き込み先。active=既定プロファイル（無ければ基底）、base=従来の基底設定。" +
+              "profile指定時は省略可。",
+          ),
         key: z
           .string()
           .max(64)
@@ -357,12 +566,37 @@ function registerConfigTool(server: McpServer, options: ToolServerOptions): void
           .string()
           .max(2000)
           .optional()
-          .describe("set用の新しい値。snippet用: トランスポート (stdio | http)。"),
+          .describe(
+            "set用の新しい値。空文字はキー削除（MAGI_PROFILEならレガシーへ戻す）。" +
+              "snippet用: トランスポート (stdio | http)。",
+          ),
       },
     },
-    async ({ action, key, value }) => {
+    async ({ action, key, value, profile, target }) => {
       try {
         const runtime = options.configRuntime;
+        const canWrite = options.allowConfigWrite === true;
+
+        if (action === "profiles") {
+          const summaries =
+            runtime?.profileSummaries?.() ??
+            (runtime ? summarizeProfiles({ envFile: runtime.envFilePath }) : []);
+          return textResult({
+            ...profileMetadata(options, undefined, true),
+            profiles: summaries,
+            note: "profilesにはAPIキーとBASE_URLを含めず、モデル・MAX_TOKENS・JSON_MODEだけを表示します。",
+          });
+        }
+
+        if (action === "set" || action === "reload") {
+          if (!canWrite) {
+            return errorResult(
+              new Error(
+                "config writes are disabled on this transport; use stdio or start HTTP with --allow-config-write",
+              ),
+            );
+          }
+        }
 
         if (action === "set") {
           if (!runtime) {
@@ -371,12 +605,12 @@ function registerConfigTool(server: McpServer, options: ToolServerOptions): void
           if (!key || value === undefined) {
             return errorResult(new Error('set requires "key" and "value"'));
           }
-          const normalized = key.toUpperCase();
-          if (normalized.endsWith("_API_KEY")) {
+          const normalized = key.trim().toUpperCase();
+          if (normalized.endsWith("_API_KEY") && value !== "") {
             return errorResult(
               new Error(
                 `refusing to write secret key "${normalized}" via model context. ` +
-                  "Edit .env.local directly or use the VS Code extension's SecretStorage import.",
+                  "Use value:\"\" to delete it, or edit .env.local directly.",
               ),
             );
           }
@@ -384,28 +618,169 @@ function registerConfigTool(server: McpServer, options: ToolServerOptions): void
             return errorResult(
               new Error(
                 `key "${key}" is not configurable here. Allowed: <UNIT>_MODEL, <UNIT>_BASE_URL, ` +
-                  "<UNIT>_MAX_TOKENS, <UNIT>_JSON_MODE, MAGI_ENV_FILE.",
+                  "<UNIT>_MAX_TOKENS, <UNIT>_JSON_MODE, <UNIT>_API_KEY (delete only), " +
+                  "MAGI_ENV_FILE, MAGI_PROFILE, MAGI_PROFILES.",
               ),
             );
           }
-          if (normalized.endsWith("_MAX_TOKENS")) {
+
+          const isGlobalKey =
+            normalized === "MAGI_ENV_FILE" ||
+            normalized === "MAGI_PROFILE" ||
+            normalized === "MAGI_PROFILES";
+          if (isGlobalKey && profile) {
+            return errorResult(
+              new Error(`${normalized} is global and cannot target a profile; omit "profile" for this key`),
+            );
+          }
+          if (target === "base" && profile) {
+            return errorResult(new Error('target:"base" and "profile" cannot be used together'));
+          }
+          if (isGlobalKey && target !== undefined) {
+            return errorResult(new Error(`target is only valid for <UNIT>_* settings, not ${normalized}`));
+          }
+
+          const unitKey = normalized.match(
+            /^(MELCHIOR|BALTHASAR|CASPER)_(MODEL|BASE_URL|MAX_TOKENS|JSON_MODE|API_KEY)$/,
+          );
+          let writeProfile: string | undefined;
+          if (unitKey) {
+            if (profile) {
+              writeProfile = selectedProfile(options, profile);
+            } else if (target !== "base") {
+              // Default to the active profile so `set` matches `show`.
+              writeProfile = selectedProfile(options);
+            }
+          }
+          if (writeProfile && normalized.endsWith("_BASE_URL") && value !== "") {
+            const unit = unitKey![1] as UnitId;
+            const urlKey = profileConfigKey(writeProfile, unit, "BASE_URL");
+            const keyKey = profileConfigKey(writeProfile, unit, "API_KEY");
+            return errorResult(
+              new Error(
+                "profile BASE_URL is not configurable here; add this pair directly to .env.local:\n" +
+                  `${urlKey}=https://provider.example/v1\n${keyKey}=<your-api-key>`,
+              ),
+            );
+          }
+          if (value !== "" && normalized.endsWith("_MAX_TOKENS")) {
             const parsed = Number(value);
             if (!Number.isFinite(parsed) || parsed < 256 || parsed > 1_048_576) {
               return errorResult(new Error("MAX_TOKENS must be a number between 256 and 1048576"));
             }
           }
-          if (normalized.endsWith("_JSON_MODE")) {
+          if (value !== "" && normalized.endsWith("_JSON_MODE")) {
             if (!["true", "false"].includes(value.toLowerCase())) {
               return errorResult(new Error('JSON_MODE must be "true" or "false"'));
             }
           }
-          const { changed } = updateEnvFileKeys(runtime.envFilePath, { [normalized]: value });
+          if (normalized === "MAGI_PROFILE" && value !== "") {
+            const next = validateProfileName(value);
+            if (!availableProfiles(options).includes(next)) {
+              return errorResult(new Error(`unknown profile "${next}". Register it in MAGI_PROFILES before use.`));
+            }
+            // Validate against a fresh read before persisting the new default.
+            runtime.reload();
+            await loadConfigsForProfile(options, next);
+          }
+          if (normalized === "MAGI_PROFILES") {
+            const next = parseProfileList(value);
+            const defaults: string[] = [];
+            for (const raw of allDefaultProfileNames(options)) {
+              try {
+                defaults.push(validateProfileName(raw));
+              } catch {
+                return errorResult(
+                  new Error(
+                    `MAGI_PROFILE has an invalid name "${raw}". Repair it with ` +
+                      'set MAGI_PROFILE to a valid name, or clear it with value:"" before editing MAGI_PROFILES.',
+                  ),
+                );
+              }
+            }
+            if (value === "" && defaults.length > 0) {
+              return errorResult(
+                new Error(
+                  `clear MAGI_PROFILE before removing the profile registry (current: ${defaults.join(", ")})`,
+                ),
+              );
+            }
+            const missing = defaults.filter((name) => !next.includes(name));
+            if (next.length > 0 && missing.length > 0) {
+              return errorResult(
+                new Error(
+                  `MAGI_PROFILES must retain every configured default profile: ${missing.join(", ")}`,
+                ),
+              );
+            }
+          }
+
+          const storageKey =
+            writeProfile && unitKey
+              ? profileConfigKey(writeProfile, unitKey[1] as UnitId, unitKey[2]!)
+              : normalized;
+          const processEnv = runtime.env?.() ?? process.env;
+          if (processEnv[storageKey] !== undefined) {
+            return errorResult(
+              new Error(
+                `${storageKey} is set in the process environment and shadows .env.local; ` +
+                  "change or unset the environment variable instead",
+              ),
+            );
+          }
+
+          const removed = value === "";
+          const unit = unitKey?.[1] as UnitId | undefined;
+          const field = unitKey?.[2];
+          const removedKeys = new Set([storageKey]);
+          if (removed && writeProfile && unit && (field === "API_KEY" || field === "BASE_URL")) {
+            // A profile credential is an explicit pair. Removing one side
+            // resets the whole pair so the configuration cannot become invalid.
+            removedKeys.add(profileConfigKey(writeProfile, unit, "API_KEY"));
+            removedKeys.add(profileConfigKey(writeProfile, unit, "BASE_URL"));
+          }
+          const writeResult = removed
+            ? { removed: removeEnvFileKeys(runtime.envFilePath, [...removedKeys]).removed }
+            : { changed: updateEnvFileKeys(runtime.envFilePath, { [storageKey]: value }).changed };
           runtime.reload();
-          const configs = await options.loadConfigs();
+          const effectiveProfile =
+            normalized === "MAGI_PROFILE" && removed ? undefined : selectedProfile(options, profile);
+          const displayBase = Boolean(unitKey && !writeProfile);
+          let configs: Record<UnitId, UnitConfig> | undefined;
+          let configError: string | undefined;
+          try {
+            configs =
+              displayBase && runtime.loadBaseConfigs
+                ? await runtime.loadBaseConfigs()
+                : await loadConfigsForProfile(options, effectiveProfile);
+          } catch (error) {
+            // Deleting the last base API key is valid, but the resulting
+            // config cannot be loaded. Report the applied deletion instead.
+            if (!(removed && normalized.endsWith("_API_KEY"))) {
+              throw error;
+            }
+            configError = profileError(error);
+          }
+          const originInfo = configOrigins(options, effectiveProfile, displayBase);
+          const nothingChanged =
+            (removed && writeResult.removed?.length === 0) ||
+            (!removed && writeResult.changed?.length === 0);
           return textResult({
-            changed,
-            note: "設定ファイルを更新し、サーバーのキャッシュを再読み込みしました。",
-            ...describeConfig(configs),
+            ...writeResult,
+            target: {
+              kind: writeProfile ? "profile" : "base",
+              profile: writeProfile ?? "legacy",
+              storageKey,
+            },
+            note: nothingChanged
+              ? "設定値は既に同じか、削除対象のキーが存在しませんでした。"
+              : removed
+                ? "設定キーを削除し、サーバーのキャッシュを再読み込みしました。APIキーを削除した場合は次回審議前に再設定が必要です。"
+                : "設定ファイルを更新し、サーバーのキャッシュを再読み込みしました。",
+            ...profileMetadata(options, effectiveProfile),
+            ...(configs ? describeConfig(configs, originInfo.origins) : {}),
+            ...(originInfo.error ? { sourcesError: originInfo.error } : {}),
+            ...(configError ? { configError } : {}),
           });
         }
 
@@ -441,20 +816,41 @@ function registerConfigTool(server: McpServer, options: ToolServerOptions): void
           if (!runtime) {
             return errorResult(new Error("config runtime is not available in this invocation"));
           }
+          const effectiveProfile = selectedProfile(options, profile);
           runtime.reload();
-          const configs = await options.loadConfigs();
+          const configs = await loadConfigsForProfile(options, effectiveProfile);
+          const originInfo = configOrigins(options, effectiveProfile);
           return textResult({
             reloaded: true,
-            ...describeConfig(configs),
+            note: "新しい呼び出しに適用されます。実行中の審議は開始時の設定で継続します。",
+            ...profileMetadata(options, effectiveProfile),
+            ...describeConfig(configs, originInfo.origins),
+            ...(originInfo.error ? { sourcesError: originInfo.error } : {}),
           });
         }
 
         // show — works even without the runtime (tests, bare invocations).
-        const configs = await options.loadConfigs();
+        if (profile === undefined) {
+          try {
+            selectedProfile(options);
+          } catch (error) {
+            return textResult({
+              ...profileMetadata(options, undefined, true),
+              envFilePath: runtime?.envFilePath ?? defaultEnvFile(),
+              configError: profileError(error),
+              note: "設定を解決できません。defaultProfileError/registryError を確認し、magi_config の set で修復してください。",
+            });
+          }
+        }
+        const effectiveProfile = selectedProfile(options, profile);
+        const configs = await loadConfigsForProfile(options, effectiveProfile);
+        const originInfo = configOrigins(options, effectiveProfile);
         return textResult({
           envFilePath: runtime?.envFilePath ?? defaultEnvFile(),
           note: "APIキーの値は表示しない。変更は set（非機密）か .env.local の直接編集で行う。",
-          ...describeConfig(configs),
+          ...profileMetadata(options, effectiveProfile),
+          ...describeConfig(configs, originInfo.origins),
+          ...(originInfo.error ? { sourcesError: originInfo.error } : {}),
         });
       } catch (error) {
         return errorResult(error);

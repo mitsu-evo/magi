@@ -4,7 +4,14 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { spawn } from "node:child_process";
 import * as vscode from "vscode";
-import { defaultEnvFile, loadUnitConfig, DEFAULT_BASE_URL } from "../../src/core/config.js";
+import {
+  defaultEnvFile,
+  inspectUnitConfig,
+  listProfiles,
+  loadUnitConfig,
+  resolveProfileName,
+  DEFAULT_BASE_URL,
+} from "../../src/core/config.js";
 import { DEFAULT_TIMEOUT_MS } from "../../src/core/engine.js";
 import { loadEnvFileInto } from "../../src/core/envfile.js";
 import { UNITS } from "../../src/core/types.js";
@@ -48,6 +55,9 @@ export function activate(context: vscode.ExtensionContext): void {
   const channel = vscode.window.createOutputChannel("MAGI");
   outputChannel = channel;
   context.subscriptions.push(channel);
+  profileInitialised = false;
+  liveDefaults = { ...liveDefaults, profile: "" };
+  initialiseProfileDefault();
 
   const register = (id: string, handler: () => Promise<void>): void => {
     context.subscriptions.push(
@@ -107,10 +117,12 @@ export function activate(context: vscode.ExtensionContext): void {
               );
             }
           });
+          initialiseProfileDefault();
           // Resolve key presence (async) and include it in the first render.
           void refreshKeyPresence().then(() => postLive());
-          // Fetch endpoint model lists so the per-unit selects are populated.
-          void refreshModelLists().then((changed) => {
+          // Fetch endpoint model lists for the selected profile so the
+          // per-unit selects show that profile's models.
+          void refreshModelLists(liveDefaults.profile || undefined).then((changed) => {
             if (changed) {
               postLive();
             }
@@ -205,10 +217,61 @@ function resolveEnvFilePath(value: string): string {
   return resolved;
 }
 
-async function resolveConfigs(): Promise<Record<UnitId, UnitConfig>> {
+function profileEnvFile(): string | undefined {
+  const configured = settings().get<string>("envFile");
+  if (configured) {
+    return resolveEnvFilePath(configured);
+  }
+  try {
+    const fallback = defaultEnvFile();
+    if (fsSync.existsSync(fallback)) {
+      return fallback;
+    }
+  } catch {
+    // Bundled CJS builds may not expose import.meta.url; try known roots next.
+  }
+  const candidates = [
+    extensionContext?.extensionPath ? path.join(extensionContext.extensionPath, "..", ".env.local") : "",
+    path.join(process.cwd(), ".env.local"),
+  ].filter(Boolean);
+  return candidates.find((candidate) => fsSync.existsSync(candidate));
+}
+
+function profileNames(): string[] {
+  try {
+    return listProfiles({ envFile: profileEnvFile() });
+  } catch (error) {
+    outputChannel?.appendLine(
+      `[profiles] ${error instanceof Error ? error.message : String(error)}`,
+    );
+    return [];
+  }
+}
+
+function initialProfileName(): string {
+  try {
+    return resolveProfileName(undefined, { envFile: profileEnvFile() }) ?? "";
+  } catch (error) {
+    outputChannel?.appendLine(
+      `[profiles] ${error instanceof Error ? error.message : String(error)}`,
+    );
+    return "";
+  }
+}
+
+function initialiseProfileDefault(): void {
+  if (profileInitialised) {
+    return;
+  }
+  profileInitialised = true;
+  liveDefaults = { ...liveDefaults, profile: initialProfileName() };
+}
+
+async function resolveConfigs(profile?: string): Promise<Record<UnitId, UnitConfig>> {
   return resolveUnitConfigs(settings(), secretStorage, {
     log: (line) => outputChannel?.appendLine(line),
     resolvePath: resolveEnvFilePath,
+    ...(profile ? { profile } : {}),
   });
 }
 
@@ -474,6 +537,8 @@ interface UiSessionRecord {
   sessionId: string;
   mode: LiveMode;
   topic: string;
+  /** Named profile used for this run; empty means the legacy/base config. */
+  profile?: string;
   result?: string;
   participantCount?: number;
 }
@@ -484,11 +549,17 @@ let activeSessionId: string | null = null;
 let openSettingsRequested = false;
 let liveDefaults = {
   mode: "consult" as string,
+  profile: "",
   participants: ["MELCHIOR", "BALTHASAR", "CASPER"],
   reasoning: { MELCHIOR: "default", BALTHASAR: "default", CASPER: "default" } as Record<string, string>,
 };
 /** True once activate() loaded magi.reasoning into liveDefaults. */
 let defaultsInitialised = false;
+/** True once MAGI_PROFILE supplied the initial profile selection. */
+let profileInitialised = false;
+/** Profile-resolved model/baseUrl cache for the input bar. */
+let profileModels: Record<string, string> = {};
+let profileBaseUrls: Record<string, string> = {};
 const remoteSessions = new Map<string, LiveRun>();
 let sessionCounter = 0;
 
@@ -497,7 +568,8 @@ let acceptedSeq = 0;
 let keyPresence: Record<string, boolean> = {};
 let keyPresenceLoaded = false;
 
-function newSessionRecord(mode: LiveMode, topic: string): string {
+function newSessionRecord(mode: LiveMode, topic: string, profile = liveDefaults.profile): string {
+  initialiseProfileDefault();
   // One-time: magi.reasoningEffort is the initial per-model effort. The legacy
   // magi.reasoning key (formerly a token cap) is deliberately NOT reused — it
   // meant something else, so silently carrying it over would change behaviour.
@@ -512,13 +584,14 @@ function newSessionRecord(mode: LiveMode, topic: string): string {
     }
   }
   const id = `tab-${Date.now()}-${++sessionCounter}`;
-  sessions.push({ sessionId: id, mode, topic });
+  sessions.push({ sessionId: id, mode, topic, profile });
   activeSessionId = id;
   return id;
 }
 
 /** Builds the state object the webview renders from. */
 function liveUiState(): LiveViewState {
+  initialiseProfileDefault();
   if (openSettingsRequested) {
     openSettingsRequested = false;
     activeSessionId = "__settings__";
@@ -530,6 +603,7 @@ function liveUiState(): LiveViewState {
       sessionId: record.sessionId,
       mode: record.mode,
       topic: record.topic,
+      profile: record.profile || undefined,
       startedAt: run?.startedAt ?? new Date().toISOString(),
       finishedAt: run?.finishedAt,
       units: run?.units ?? {},
@@ -557,33 +631,39 @@ function liveUiState(): LiveViewState {
       error: run.error,
     });
   }
+  const configuredModel = (unit: Lowercase<UnitId>): string => {
+    const fromProfile = liveDefaults.profile ? profileModels[unit.toUpperCase()] ?? "" : "";
+    return fromProfile || (settings().get<string>(`${unit}.model`) ?? "");
+  };
+  const configuredModels = {
+    MELCHIOR: configuredModel("melchior"),
+    BALTHASAR: configuredModel("balthasar"),
+    CASPER: configuredModel("casper"),
+  };
   return {
     sessions: ui,
     activeId: activeSessionId,
     defaults: {
       ...liveDefaults,
+      profiles: profileNames(),
       effortSupported: effortSupport(),
       models: modelLists,
       modelIds: {
-        // An explicitly empty selection ("不参加") must win over settings.
+        // An explicitly empty selection ("不参加") must win over the profile.
         MELCHIOR:
           modelSelections.MELCHIOR !== undefined
             ? modelSelections.MELCHIOR
-            : settings().get<string>("melchior.model") ?? "",
+            : configuredModels.MELCHIOR,
         BALTHASAR:
           modelSelections.BALTHASAR !== undefined
             ? modelSelections.BALTHASAR
-            : settings().get<string>("balthasar.model") ?? "",
+            : configuredModels.BALTHASAR,
         CASPER:
           modelSelections.CASPER !== undefined
             ? modelSelections.CASPER
-            : settings().get<string>("casper.model") ?? "",
+            : configuredModels.CASPER,
       },
-      configuredModels: {
-        MELCHIOR: settings().get<string>("melchior.model") ?? "",
-        BALTHASAR: settings().get<string>("balthasar.model") ?? "",
-        CASPER: settings().get<string>("casper.model") ?? "",
-      },
+      configuredModels,
       modelErrors,
     },
     settings: readUiSettings(),
@@ -602,12 +682,15 @@ let modelsFetching = false;
  * currently configured URL and key. Failures are logged and ignored: the UI
  * falls back to the model id already in settings.
  */
-async function refreshModelLists(): Promise<boolean> {
+async function refreshModelLists(profile = liveDefaults.profile || undefined): Promise<boolean> {
   if (modelsFetching) {
     return false;
   }
   modelsFetching = true;
   let changed = false;
+  const nextProfileModels: Record<string, string> = {};
+  const nextProfileBaseUrls: Record<string, string> = {};
+  const envFile = profileEnvFile();
   try {
     for (const unit of ["MELCHIOR", "BALTHASAR", "CASPER"] as const) {
       const lower = unit.toLowerCase();
@@ -616,10 +699,24 @@ async function refreshModelLists(): Promise<boolean> {
       // URL changed, the key is not sent at all — the user must re-enter it.
       let envConfig: { baseUrl: string; apiKey: string } | undefined;
       try {
-        const loaded = loadUnitConfig(unit, { envFile: settings().get<string>("envFile") });
+        const loaded = loadUnitConfig(unit, {
+          envFile,
+          ...(profile ? { profile } : {}),
+        });
         envConfig = { baseUrl: loaded.baseUrl, apiKey: loaded.apiKey };
+        nextProfileModels[unit] = loaded.model;
+        nextProfileBaseUrls[unit] = loaded.baseUrl;
       } catch {
         envConfig = undefined;
+        try {
+          const preview = inspectUnitConfig(unit, {
+            envFile,
+            ...(profile ? { profile } : {}),
+          });
+          nextProfileModels[unit] = preview.model;
+        } catch {
+          // The configured/secret model remains visible in the UI.
+        }
       }
       const settingsUrl = settings().get<string>(`${lower}.baseUrl`);
       const settingsKey = settings().get<string>(`${lower}.apiKey`);
@@ -690,6 +787,8 @@ async function refreshModelLists(): Promise<boolean> {
       }
     }
   } finally {
+    profileModels = nextProfileModels;
+    profileBaseUrls = nextProfileBaseUrls;
     modelsFetching = false;
   }
   return changed;
@@ -701,6 +800,7 @@ function effortSupport(): Record<string, boolean> {
   for (const unit of ["MELCHIOR", "BALTHASAR", "CASPER"] as const) {
     const lower = unit.toLowerCase();
     const baseUrl =
+      profileBaseUrls[unit] ??
       settings().get<string>(`${lower}.baseUrl`) ??
       DEFAULT_BASE_URL[unit];
     result[unit] = supportsReasoningEffort(baseUrl);
@@ -837,6 +937,7 @@ interface ViewMessage {
   unit?: string;
   topic?: string;
   mode?: string;
+  profile?: string;
   participants?: string[];
   efforts?: Record<string, string>;
   models?: Record<string, string>;
@@ -850,7 +951,12 @@ async function handleLiveMessage(message: ViewMessage): Promise<void> {
       postLive();
       return;
     case "newSession": {
-      const record = { sessionId: `tab-${Date.now()}-${++sessionCounter}`, mode: liveDefaults.mode, topic: "" } as UiSessionRecord;
+      const record: UiSessionRecord = {
+        sessionId: `tab-${Date.now()}-${++sessionCounter}`,
+        mode: liveDefaults.mode as LiveMode,
+        topic: "",
+        profile: liveDefaults.profile,
+      };
       sessions.push(record);
       activeSessionId = record.sessionId;
       postLive();
@@ -880,6 +986,26 @@ async function handleLiveMessage(message: ViewMessage): Promise<void> {
     case "defaults":
       if (message.mode) {
         liveDefaults = { ...liveDefaults, mode: message.mode };
+      }
+      if (typeof message.profile === "string") {
+        const nextProfile = message.profile.trim();
+        if (nextProfile !== liveDefaults.profile) {
+          const names = profileNames();
+          if (!nextProfile || names.includes(nextProfile)) {
+            liveDefaults = { ...liveDefaults, profile: nextProfile };
+            // A profile switch changes the models, so drop per-seat picks and
+            // refresh the endpoint list for the new profile.
+            modelSelections = {};
+            modelLists = {};
+            modelErrors = {};
+            profileModels = {};
+            profileBaseUrls = {};
+            postLive();
+            void refreshModelLists(nextProfile || undefined).then(() => postLive());
+          } else {
+            outputChannel?.appendLine(`[profiles] ignoring unknown profile "${nextProfile}"`);
+          }
+        }
       }
       if (Array.isArray(message.participants) && message.participants.length > 0) {
         liveDefaults = { ...liveDefaults, participants: message.participants };
@@ -1019,7 +1145,7 @@ async function saveSidebarSettings(
   }
   outputChannel?.appendLine("[live] settings saved from sidebar");
   await refreshKeyPresence();
-  await refreshModelLists();
+  await refreshModelLists(liveDefaults.profile || undefined);
   postLive();
 }
 
@@ -1055,12 +1181,13 @@ async function submitFromSidebar(message: ViewMessage): Promise<void> {
   // config resolution below fails.
   acceptedSeq++;
   const mode = (message.mode ?? liveDefaults.mode) as LiveMode;
+  const profile = (message.profile ?? liveDefaults.profile).trim();
   const participants = (message.participants?.length ? message.participants : liveDefaults.participants) as UnitId[];
   const efforts = { ...liveDefaults.reasoning, ...(message.efforts ?? {}) };
   // Sidebar model selection wins for this run (one model per unit).
   const selections = { ...modelSelections, ...(message.models ?? {}) };
 
-  const sessionId = newSessionRecord(mode, topic);
+  const sessionId = newSessionRecord(mode, topic, profile);
   // Begin the run BEFORE resolving configs: if config resolution fails, the
   // error must land in this session (and the tab must show it), not in a
   // session that never existed.
@@ -1074,7 +1201,7 @@ async function submitFromSidebar(message: ViewMessage): Promise<void> {
 
   let configs: Record<UnitId, UnitConfig>;
   try {
-    configs = await resolveConfigs();
+    configs = await resolveConfigs(profile || undefined);
   } catch (error) {
     live.setError(sessionId, error instanceof Error ? error.message : String(error));
     live.finish(sessionId);
@@ -1172,7 +1299,7 @@ async function runWithLive<T>(
   call: (opts: MagiCallOptions) => Promise<T>,
   after?: (result: T, sessionId: string) => void,
 ): Promise<T> {
-  const sessionId = newSessionRecord(mode, topic);
+  const sessionId = newSessionRecord(mode, topic, liveDefaults.profile);
   lastRunSessionId = sessionId;
   live.begin(
     sessionId,
@@ -1226,7 +1353,7 @@ async function runConsult(channel: vscode.OutputChannel): Promise<void> {
   if (!topic) {
     return;
   }
-  const configs = await resolveConfigs();
+  const configs = await resolveConfigs(liveDefaults.profile || undefined);
   const context = await askContext(configs);
   const result = await withMagiProgress(
     `MAGI: 3ユニットが審議中... (送信先: ${destinationSummary(configs)})`,
@@ -1246,7 +1373,7 @@ async function runPlan(channel: vscode.OutputChannel): Promise<void> {
   if (!topic) {
     return;
   }
-  const configs = await resolveConfigs();
+  const configs = await resolveConfigs(liveDefaults.profile || undefined);
   const context = await askContext(configs);
   const result = await withMagiProgress(
     `MAGI: 3ユニットがプランを作成中... (送信先: ${destinationSummary(configs)})`,
@@ -1268,7 +1395,7 @@ async function runReview(channel: vscode.OutputChannel): Promise<void> {
     return;
   }
   const focus = (await askInput("特に見てほしい点（任意・空欄でスキップ）")) ?? "";
-  const configs = await resolveConfigs();
+  const configs = await resolveConfigs(liveDefaults.profile || undefined);
   const result = await withMagiProgress(
     `MAGI: 3ユニットが審査中... (送信先: ${destinationSummary(configs)})`,
     async () => {
@@ -1296,7 +1423,7 @@ async function runVeto(channel: vscode.OutputChannel): Promise<void> {
   if (!action) {
     return;
   }
-  const configs = await resolveConfigs();
+  const configs = await resolveConfigs(liveDefaults.profile || undefined);
   const context = await askContext(configs);
   const result = await withMagiProgress(
     `MAGI: 3ユニットが採決中... (送信先: ${destinationSummary(configs)})`,

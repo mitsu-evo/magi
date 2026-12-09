@@ -41,8 +41,9 @@ MAGIは **重視する基準の異なる3つを並列に動かし**、fail-close
   タブとして表示されます。
 - **下部の入力バー**（Kilo Code と同等の密度）:
   - テキストボックスの上に **＋ 新規セッション**（`Ctrl+Enter` で送信）
-  - **モード**ピッカー（相談 / 立案 / 審査 / 否決）は 履歴・ログ の隣
-  - 各席（M / B / C）ごとの**モデルピッカー**（各接続先の `GET /models` から取得）と、
+  - **モード**ピッカー（相談 / 立案 / 審査 / 否決）と、その右隣の**プロファイル**ピッカー
+    （`flash` / `balanced` / `frontier` など。`基底` は従来設定）
+  - 各席（M / B / C）ごとの**モデルピッカー**（選択中プロファイルの接続先 `GET /models` から取得）と、
     席ごとの **推論強度**トグル行 — 対応プロバイダには `reasoning_effort` として送信
   - **設定ページ**（歯車アイコン）に席ごとの URL / モデル / APIキー欄
 - **結果パネル**: 完了した実行は整形された webview で開き（表・リスト・コードブロック）、
@@ -179,10 +180,72 @@ MELCHIOR_API_KEY=ollama
 MELCHIOR_MODEL=qwen3:14b
 ```
 
+#### 2.3.1 複数モデルプロファイル（MCP）
+
+同じ `.env.local` に、用途やコスト別の名前付きプロファイルを定義できます。
+従来の `<UNIT>_*` は基底設定です。プロファイル固有のキーだけを上書きし、
+指定のない APIキー・URL・モデル・トークン上限は基底設定を継承します。
+
+```dotenv
+# 使う名前を明示登録（小文字・数字・アンダースコア、最大32文字）
+MAGI_PROFILES=flash,balanced,frontier
+# MCP呼び出しで profile を省略したときの既定値
+MAGI_PROFILE=flash
+
+MAGI_PROFILE_FLASH_MELCHIOR_MODEL=deepseek-v4.1-flash
+MAGI_PROFILE_FLASH_BALTHASAR_MODEL=hy4-flash
+MAGI_PROFILE_FLASH_CASPER_MODEL=z-ai/glm-5.3-flash
+
+# 実際に使う中間・フロンティアモデルのIDに置き換える
+MAGI_PROFILE_BALANCED_MELCHIOR_MODEL=<your-balanced-model>
+MAGI_PROFILE_FRONTIER_MELCHIOR_MODEL=<your-frontier-model>
+# BALTHASAR / CASPER も同じ命名で定義
+```
+
+命名は `MAGI_PROFILE_<PROFILE>_<UNIT>_<FIELD>` です。`FIELD` は
+`MODEL` / `BASE_URL` / `API_KEY` / `MAX_TOKENS` / `JSON_MODE` を使えます。
+優先順位は **プロファイル固有値 > 基底値 > 内蔵既定値**で、各層では実環境変数が
+`.env.local` より優先されます。`MAGI_PROFILES` に未登録の名前は、綴り違いによる
+誤課金・誤送信を防ぐためエラーになります。
+
+審議ツール4種の `profile` で呼び出しごとに切り替えられます:
+
+```jsonc
+magi_review { "subject": "レビュー対象", "profile": "flash" }
+magi_consult { "topic": "重要な設計判断", "profile": "frontier" }
+magi_config { "action": "profiles" }
+magi_config { "action": "show", "profile": "balanced" }
+magi_config {
+  "action": "set", "profile": "frontier",
+  "key": "MELCHIOR_MODEL", "value": "your-frontier-model"
+}
+```
+
+MCP対応エージェントでは、これらをJSONで手入力する必要はありません。
+「このdiffをfrontierプロファイルでレビューして」のように自然文で依頼できます。
+詳しい会話での使い分けは [3.2.2](#322-モデルプロファイルを会話で切り替える) を参照してください。
+
+`set` は既定で**現在の既定プロファイル**へ書き込みます（`show` と一致）。
+従来の基底設定を直接変える場合だけ `"target": "base"` を指定します。
+`value: ""` はキー削除です。`MAGI_PROFILE` を空にするとレガシー設定へ戻り、
+プロファイル固有のモデル上書きも削除して基底へ戻せます。`profiles` は各プロファイルの
+モデル・MAX_TOKENS・JSON_MODEを一覧し、`show` は各値の出所
+（`profile_env` / `profile_file` / `base_env` / `base_file` / `default`）を返します。
+
+**接続先と認証情報の保護**: プロファイルが `BASE_URL` または `API_KEY` の片方だけを
+定義する場合は拒否します。別エンドポイントへ変えるときも、同じ基底URLを使うときも、
+プロファイル専用のURLとキーを**必ず対**で設定してください。これにより、キーだけを
+誤って基底の別接続先へ送る事故を防ぎます。プロファイルの URL とキーは `.env.local` で
+直接設定してください（MCP経由のキー書き込みは従来どおり禁止）。
+
+`MAGI_PROFILE` はMCPの既定値で、VS Code拡張や直接コアを呼ぶ既存の無指定処理は
+従来設定のままです。既存環境に未登録の `MAGI_PROFILE` が残っている場合は起動時に警告し、
+`magi_config {action:"profiles"}` の `defaultProfileError` で修復方法を確認できます。
+
 ### 2.4 課金なしで動作確認
 
 ```bash
-npm test             # オフラインテスト 158件
+npm test             # オフラインテスト 248件
 npm run mcp:smoke    # MCPプロトコル（stdio + HTTP）
 npm run mcp:security # HTTP認証 / Host / Origin / ボディ上限
 ```
@@ -280,7 +343,9 @@ Header: Authorization: Bearer <MAGI_MCP_TOKEN>
 
 ブラウザ由来のリクエスト（`Origin` ヘッダ付き）と、`Host` がループバックでない
 リクエストは拒否されます（DNSリバインディング対策）。本文は2MB、
-同時実行は4件までです。
+同時実行は4件までです。**HTTPでは `magi_config` の set/reload が既定で無効**です。
+共有HTTPクライアントから `.env.local` や他クライアントの既定プロファイルを書き換えないためで、
+どうしても必要な場合だけ `--allow-config-write` を明示してください。
 
 ---
 
@@ -290,12 +355,12 @@ Header: Authorization: Bearer <MAGI_MCP_TOKEN>
 
 | ツール | 引数 | 戻り値 |
 |---|---|---|
-| `magi_consult` | `topic`, `context?`, `sessionId?`, `participants?` | `{mode, synthesis, units}` |
-| `magi_plan` | `topic`, `context?`, `sessionId?`, `participants?` | `{mode, plans[]}` |
-| `magi_review` | `subject`, `focus?`, `sessionId?`, `participants?` | `{mode, overall, totalFindings, units}` |
-| `magi_veto` | `action`, `context?`, `sessionId?`, `participants?` | `{mode, verdict, votes}` |
+| `magi_consult` | `topic`, `context?`, `sessionId?`, `profile?`, `participants?` | `{mode, synthesis, units}` |
+| `magi_plan` | `topic`, `context?`, `sessionId?`, `profile?`, `participants?` | `{mode, plans[]}` |
+| `magi_review` | `subject`, `focus?`, `sessionId?`, `profile?`, `participants?` | `{mode, overall, totalFindings, units}` |
+| `magi_veto` | `action`, `context?`, `sessionId?`, `profile?`, `participants?` | `{mode, verdict, votes}` |
 | `magi_live` | `sessionId?` | 全セッションの進行状況（または指定1件） |
-| `magi_config` | `action`（`show`/`set`/`reload`/`snippet`）, `key?`, `value?` | 設定の表示・変更・再読み込み・スニペット生成 |
+| `magi_config` | `action`（`profiles`/`show`/`set`/`reload`/`snippet`）, `profile?`, `target?`, `key?`, `value?` | プロファイル・設定の表示・変更・再読み込み |
 
 入力上限: `subject` 6万、`topic` 8千、`context` 2万文字。4万5千文字を超える
 審査対象は自動圧縮されます（危険コメントは保持、省略箇所は明示）。
@@ -311,10 +376,15 @@ Header: Authorization: Bearer <MAGI_MCP_TOKEN>
 - 「MELCHIORのモデルをXに変えて」→ `magi_config {action:"set", key:"MELCHIOR_MODEL", value:"X"}`
 
 ルール: 設定できるのは非機密キーのみ（`<UNIT>_MODEL`, `<UNIT>_BASE_URL`,
-`<UNIT>_MAX_TOKENS`, `<UNIT>_JSON_MODE`, `MAGI_ENV_FILE`）。変更は `.env.local`
-に書き込まれ（コメント保持）、即時適用されます。APIキーは**model context経由では
-受け付けません** — `.env.local` を直接編集するか、VS Code拡張のSecretStorage
-取り込みを使ってください。
+`<UNIT>_MAX_TOKENS`, `<UNIT>_JSON_MODE`, `MAGI_ENV_FILE`, `MAGI_PROFILE`,
+`MAGI_PROFILES`）。変更は `.env.local` へ原子的に書き込まれ（コメント保持）、新しい呼び出しへ
+即時適用されます。`profile` 指定時はそのプロファイルへ、省略時は現在の既定プロファイルへ
+`<UNIT>_MODEL` などを展開します。基底へ書くには `target:"base"` を使います。
+`value:""` は削除です。URLは認証キーとのペア保護のため直接編集します。APIキーの**値**は
+model context経由では受け付けませんが、`value:""` による削除は安全に実行できます
+（プロファイルのURL/キーは対で削除）。設定は `.env.local` を直接編集するか、
+VS Code拡張のSecretStorage取り込みを使ってください。HTTPでは set/reload が
+既定で無効で、`--allow-config-write` を渡した場合だけ有効です。
 
 OpenCodeの設定ファイル変更はライブ反映です。新しいサーバーが現れない場合は
 `/reload` を実行します。
@@ -340,6 +410,55 @@ OpenCodeの設定ファイル変更はライブ反映です。新しいサーバ
 
 スニペットはどのハーネスからでも
 `magi_config {action:"snippet", key:"<target>", value:"<transport>"}` で取得できます。
+
+### 3.2.2 モデルプロファイルを会話で切り替える
+
+プロファイル切り替えのためにJSONを手打ちする必要はありません。MCP対応エージェントには
+自然文で依頼でき、エージェントが `profile` 引数付きで審議ツールを呼びます。
+
+- 「MAGIでこのdiffを**frontier**プロファイルでレビューして」
+  → `magi_review {subject:"...", profile:"frontier"}`
+- 「この設計判断を**balanced**でconsultして」
+  → `magi_consult {topic:"...", profile:"balanced"}`
+- 「破壊的操作なので**frontier**でvetoして」
+  → `magi_veto {action:"...", profile:"frontier"}`
+- 「MAGIの設定を見せて」→ `magi_config {action:"show"}`
+- 「MAGIのプロファイル一覧を出して」→ `magi_config {action:"profiles"}`
+
+`profile` を省略した呼び出しは `MAGI_PROFILE` の既定値を使います。現在の既定は
+`.env.local` の `MAGI_PROFILE` で確認できます。
+
+使い分けの目安:
+
+| 用途 | profile |
+|---|---|
+| 日常のレビュー、軽い確認 | `flash` |
+| コミット前、設計相談、通常のplan | `balanced` |
+| 重要な設計判断、リリース前レビュー | `frontier` |
+| 取り返しのつかない操作のveto | `frontier` |
+| 指定なし | `MAGI_PROFILE`（既定） |
+
+**既定プロファイルを変える場合**は `.env.local` を編集します。
+
+```dotenv
+MAGI_PROFILE=balanced
+```
+
+変更後は常駐HTTPサーバーを再起動するか、stdio接続を `/reload` します。stdioでは
+`magi_config {action:"set", key:"MAGI_PROFILE", value:"balanced"}` も使えます。
+HTTPで設定変更も行う場合だけ `--allow-config-write` 付きで起動してください。
+
+**同梱スラッシュコマンドの制約**: `/magi-review` などのコマンドは、現在
+`--profile` を明示解析しません。確実にプロファイルを指定するには、自然文に
+「frontierプロファイルで」と含めるか、`magi_review` などのツール呼び出しを
+直接エージェントへ指示してください。必要ならコマンド側を `--profile` 対応に拡張できます。
+
+**手動操作が必要な場面**:
+
+- MCPエージェントを使わずHTTP APIを直接呼ぶ
+- エージェントがMAGIツールを選択しなかった
+- HTTPサーバーが読み取り専用で、`magi_config set/reload` を使う
+- APIキーの値を変更する（`.env.local` の直接編集かVS Code拡張のSecretStorageを使用）
 
 ### 3.3 使いどころ
 
@@ -384,7 +503,7 @@ OpenCodeの設定ファイル変更はライブ反映です。新しいサーバ
 
 ```bash
 npm run build           # コア + dist/mcp のビルド
-npm test                # オフラインテスト 200件（コア）+ 60件（拡張）
+npm test                # オフラインテスト 182件（コア）+ 66件（拡張）
 npm run mcp:smoke       # プロトコル疎通（LLM呼び出しなし）
 npm run mcp:security    # HTTP認証 / Host / Origin / ボディ上限の検査
 npm run compress:bench  # 圧縮のメモリプロファイル（node --expose-gc）

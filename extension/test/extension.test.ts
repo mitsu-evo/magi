@@ -612,6 +612,41 @@ describe("magi.openHistory command", () => {
   });
 });
 
+describe("default named profile", () => {
+  it("uses MAGI_PROFILE when a command starts a deliberation", async () => {
+    const fs = await import("node:fs");
+    const os = await import("node:os");
+    const nodePath = await import("node:path");
+    const file = nodePath.join(os.tmpdir(), `magi-ext-default-profile-${Date.now()}.env`);
+    fs.writeFileSync(
+      file,
+      [
+        "MAGI_PROFILES=flash,frontier",
+        "MAGI_PROFILE=frontier",
+        "MELCHIOR_API_KEY=k1",
+        "BALTHASAR_API_KEY=k2",
+        "CASPER_API_KEY=k3",
+        "MAGI_PROFILE_FRONTIER_MELCHIOR_MODEL=frontier-m",
+        "MAGI_PROFILE_FRONTIER_BALTHASAR_MODEL=frontier-b",
+        "MAGI_PROFILE_FRONTIER_CASPER_MODEL=frontier-c",
+        "",
+      ].join("\n"),
+      "utf-8",
+    );
+    try {
+      state.settings = { envFile: file };
+      activateExtension();
+      state.inputAnswer = "目標";
+      const { calls } = stubFetch(() => chatResponse({ plan_name: "P", summary: "s" }));
+      await state.registered["magi.plan"]!();
+      const models = calls.map((call) => JSON.parse(String(call.init.body)).model);
+      expect(models).toEqual(["frontier-m", "frontier-b", "frontier-c"]);
+    } finally {
+      fs.unlinkSync(file);
+    }
+  });
+});
+
 describe("sidebar live view", () => {
   it("runs whitelisted commands from webview buttons and rejects others", async () => {
     activateExtension();
@@ -642,6 +677,83 @@ describe("sidebar live view", () => {
     const before = state.execCommands.length;
     await messageHandler.fn!({ command: "run", id: "workbench.action.terminal.new" });
     expect(state.execCommands).toHaveLength(before);
+  });
+
+  it("runs with the profile selected in the window", async () => {
+    const fs = await import("node:fs");
+    const os = await import("node:os");
+    const nodePath = await import("node:path");
+    const file = nodePath.join(os.tmpdir(), `magi-ext-sidebar-profile-${Date.now()}.env`);
+    fs.writeFileSync(
+      file,
+      [
+        "MAGI_PROFILES=flash,frontier",
+        "MAGI_PROFILE=flash",
+        "MELCHIOR_API_KEY=k1",
+        "BALTHASAR_API_KEY=k2",
+        "CASPER_API_KEY=k3",
+        "MAGI_PROFILE_FRONTIER_MELCHIOR_MODEL=side-m",
+        "MAGI_PROFILE_FRONTIER_BALTHASAR_MODEL=side-b",
+        "MAGI_PROFILE_FRONTIER_CASPER_MODEL=side-c",
+        "",
+      ].join("\n"),
+      "utf-8",
+    );
+    try {
+      state.settings = { envFile: file };
+      activateExtension();
+      const provider = state.viewProviders["magi.live"] as {
+        resolveWebviewView: (view: unknown) => Promise<void> | void;
+      };
+      const messageHandler = {
+        fn: undefined as ((message: unknown) => Promise<void> | void) | undefined,
+      };
+      provider.resolveWebviewView({
+        visible: true,
+        webview: {
+          options: {},
+          html: "",
+          postMessage: async () => true,
+          onDidReceiveMessage(cb: (message: unknown) => Promise<void> | void) {
+            messageHandler.fn = cb;
+            return { dispose: () => {} } as never;
+          },
+        },
+        onDidDispose: () => ({ dispose: () => {} }) as never,
+        onDidChangeVisibility: () => ({ dispose: () => {} }) as never,
+        show: () => {},
+      });
+      const { calls } = stubFetch((call) =>
+        String(call.url).endsWith("/models")
+          ? new Response(JSON.stringify({ data: [] }), {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            })
+          : chatResponse({
+              analysis: "a",
+              summary: "s",
+              agreed: [],
+              disagreed: [],
+              recommendation: "",
+              overall: "ok",
+              findings: [],
+            }),
+      );
+      await messageHandler.fn!({ command: "defaults", profile: "frontier" });
+      await messageHandler.fn!({
+        command: "submit",
+        topic: "プロファイル選択テスト",
+        mode: "consult",
+        profile: "frontier",
+        participants: ["MELCHIOR", "BALTHASAR", "CASPER"],
+      });
+      const models = calls
+        .filter((call) => String(call.url).includes("/chat/completions"))
+        .map((call) => JSON.parse(String(call.init.body)).model);
+      expect(models.slice(0, 3)).toEqual(["side-m", "side-b", "side-c"]);
+    } finally {
+      fs.unlinkSync(file);
+    }
   });
 });
 

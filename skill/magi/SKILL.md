@@ -39,12 +39,19 @@ APIキーは `{{MAGI_ENV_FILE}}`（クライアントが別cwdで起動する場
 
 | ツール | 用途 | 主な引数 |
 |---|---|---|
-| `magi_consult` | 相談。3席に同じ相談を投げ、結論・一致点・割れた点を返す（採決なし） | `topic`(必須,8000字まで), `context`(20000字まで) |
-| `magi_plan` | 立案。3席が別切り口でA/B/C案を作る | `topic`(必須), `context` |
-| `magi_review` | 審査。3視点で査定しseverityつきの指摘を返す | `subject`(必須,60000字まで), `focus` |
-| `magi_veto` | 否決チェック。破壊的操作の可否判定（REJECT時は実行しない） | `action`(必須), `context` |
-| `magi_config` | 設定表示・変更・スニペット生成 | `action`: `show`/`set`/`reload`/`snippet` |
+| `magi_consult` | 相談。3席に同じ相談を投げ、結論・一致点・割れた点を返す（採決なし） | `topic`(必須,8000字まで), `context`, `profile?` |
+| `magi_plan` | 立案。3席が別切り口でA/B/C案を作る | `topic`(必須), `context`, `profile?` |
+| `magi_review` | 審査。3視点で査定しseverityつきの指摘を返す | `subject`(必須,60000字まで), `focus`, `profile?` |
+| `magi_veto` | 否決チェック。破壊的操作の可否判定（REJECT時は実行しない） | `action`(必須), `context`, `profile?` |
+| `magi_config` | プロファイル・設定表示・変更・スニペット生成 | `action`: `profiles`/`show`/`set`/`reload`/`snippet`, `profile?`, `target?` |
 | `magi_live` | 審議の進行状況（引数なし。実行中/直近1回のみ） | なし |
+
+審議4ツールは `profile: "flash"` のように呼び出しごとの設定プロファイルを指定できる。
+省略時は `MAGI_PROFILE`、それも未設定なら従来設定を使う。利用可能な名前は
+`magi_config {action:"profiles"}` で確認し、未登録名を推測で指定しない。
+`set` は既定プロファイルへ書き、基底設定は `target:"base"` を明示する。
+`value:""` は削除（APIキーも削除のみ可、プロファイルのURL/キーは対で削除）。
+HTTPでは set/reload が既定で無効。
 
 ## ゲート判断（呼ぶ前に必ず実施）
 

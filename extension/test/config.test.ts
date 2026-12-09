@@ -105,6 +105,44 @@ describe("resolveUnitConfigs", () => {
     }
   });
 
+  it("resolves models from the selected named profile", async () => {
+    const fs = await import("node:fs");
+    const os = await import("node:os");
+    const path = await import("node:path");
+    const file = path.join(os.tmpdir(), `magi-ext-profile-${Date.now()}.env`);
+    fs.writeFileSync(
+      file,
+      [
+        "MAGI_PROFILES=flash,frontier",
+        "MAGI_PROFILE=flash",
+        "MELCHIOR_API_KEY=k1",
+        "BALTHASAR_API_KEY=k2",
+        "CASPER_API_KEY=k3",
+        "MELCHIOR_MODEL=base-m",
+        "BALTHASAR_MODEL=base-b",
+        "CASPER_MODEL=base-c",
+        "MAGI_PROFILE_FLASH_MELCHIOR_MODEL=flash-m",
+        "MAGI_PROFILE_FRONTIER_MELCHIOR_MODEL=frontier-m",
+        "MAGI_PROFILE_FRONTIER_BALTHASAR_MODEL=frontier-b",
+        "MAGI_PROFILE_FRONTIER_CASPER_MODEL=frontier-c",
+        "",
+      ].join("\n"),
+      "utf-8",
+    );
+    try {
+      const config = await resolveUnitConfigs(
+        reader({ envFile: file }),
+        secretStore({}),
+        { profile: "frontier" },
+      );
+      expect(config.MELCHIOR.model).toBe("frontier-m");
+      expect(config.BALTHASAR.model).toBe("frontier-b");
+      expect(config.CASPER.model).toBe("frontier-c");
+    } finally {
+      fs.unlinkSync(file);
+    }
+  });
+
   it("logs the effective key source without disturbing the user (finding #5)", async () => {
     const logs: string[] = [];
     await resolveUnitConfigs(

@@ -42,9 +42,10 @@ The extension ships a full deliberation UI in the activity-bar MAGI view:
   the MCP server's `GET /live`) appear as tabs too.
 - **Input bar** at the bottom, Kilo Code-style density:
   - **＋ 新規セッション** above the text box (`Ctrl+Enter` to submit)
-  - a **mode** picker (相談 / 立案 / 審査 / 否決) next to 履歴 and ログ
-  - one **model picker per seat** (M / B / C), populated from each endpoint's
-    `GET /models`, plus a **推論強度 (reasoning effort)** toggle row per seat —
+  - a **mode** picker (相談 / 立案 / 審査 / 否決) and, immediately to its right,
+    a **profile** picker (`flash` / `balanced` / `frontier`; `base` means legacy config)
+  - one **model picker per seat** (M / B / C), populated from the selected
+    profile's endpoint `GET /models`, plus a **推論強度 (reasoning effort)** toggle row per seat —
     sent as `reasoning_effort` where the provider supports it
   - a **settings page** (gear icon) with per-seat URL / model / API key fields
 - **Result panel**: finished runs open as a rendered webview (tables, lists,
@@ -184,10 +185,69 @@ MELCHIOR_API_KEY=ollama
 MELCHIOR_MODEL=qwen3:14b
 ```
 
+#### 2.3.1 Named model profiles (MCP)
+
+Define cost/quality profiles in the same `.env.local`. The existing `<UNIT>_*`
+entries are the base; a profile overrides only the fields it defines and inherits
+everything else, including credentials.
+
+```dotenv
+# Explicit registry: lowercase letters, digits and underscores, up to 32 chars
+MAGI_PROFILES=flash,balanced,frontier
+# Default when an MCP call omits `profile`
+MAGI_PROFILE=flash
+
+MAGI_PROFILE_FLASH_MELCHIOR_MODEL=deepseek-v4.1-flash
+MAGI_PROFILE_FLASH_BALTHASAR_MODEL=hy4-flash
+MAGI_PROFILE_FLASH_CASPER_MODEL=z-ai/glm-5.3-flash
+MAGI_PROFILE_BALANCED_MELCHIOR_MODEL=<your-balanced-model>
+MAGI_PROFILE_FRONTIER_MELCHIOR_MODEL=<your-frontier-model>
+# Define BALTHASAR / CASPER in the same way
+```
+
+Keys use `MAGI_PROFILE_<PROFILE>_<UNIT>_<FIELD>`, where `FIELD` is `MODEL`,
+`BASE_URL`, `API_KEY`, `MAX_TOKENS` or `JSON_MODE`. Precedence is **profile >
+base > built-in default**, with real environment variables winning over the file
+within each layer. An unregistered name is an error rather than a silent fallback.
+
+Select a profile per call on all four deliberation tools:
+
+```jsonc
+magi_review { "subject": "code to review", "profile": "flash" }
+magi_consult { "topic": "important design decision", "profile": "frontier" }
+magi_config { "action": "profiles" }
+magi_config { "action": "show", "profile": "balanced" }
+magi_config {
+  "action": "set", "profile": "frontier",
+  "key": "MELCHIOR_MODEL", "value": "your-frontier-model"
+}
+```
+
+With an MCP-capable agent you do not need to type these JSON calls yourself:
+ask "review this diff with the frontier profile" and the agent supplies the
+argument. See [3.2.2](#322-switching-model-profiles-in-conversation) for
+conversational usage.
+
+By default `set` writes to the **active default profile**, matching `show`; use
+`"target": "base"` to change the legacy base entries. `value: ""` deletes a key:
+clearing `MAGI_PROFILE` restores legacy mode, and deleting a profile override
+falls back to the base value. `profiles` includes model/MAX_TOKENS/JSON_MODE for
+each profile, and `show` reports the origin of every value (`profile_env`,
+`profile_file`, `base_env`, `base_file` or `default`).
+
+**Endpoint credential guard:** a profile must define `BASE_URL` and `API_KEY` as
+a pair. Defining only one is rejected, even when the URL equals the base URL.
+This prevents a profile-specific key from being sent to an unintended inherited
+endpoint. Edit profile URL/key pairs directly in `.env.local` (secret writes
+through MCP remain forbidden). `MAGI_PROFILE` defaults MCP calls only; existing
+unprofiled VS Code and direct-core calls retain legacy behaviour. An unregistered
+`MAGI_PROFILE` is reported at startup and through `defaultProfileError` in
+`magi_config {action:"profiles"}`.
+
 ### 2.4 Verify without spending money
 
 ```bash
-npm test             # 158 offline tests
+npm test             # 248 offline tests
 npm run mcp:smoke    # MCP protocol over stdio + HTTP
 npm run mcp:security # HTTP auth / Host / Origin / body caps
 ```
@@ -291,7 +351,9 @@ Header: Authorization: Bearer <MAGI_MCP_TOKEN>
 
 Browser-originated requests (`Origin` header) and non-loopback `Host` headers
 are rejected — a DNS-rebinding defence. Bodies are capped at 2 MB and
-concurrency at 4 requests.
+concurrency at 4 requests. **HTTP disables `magi_config` set/reload by default**
+so a shared client cannot rewrite `.env.local` or another client's default
+profile. Opt in explicitly with `--allow-config-write` only when required.
 
 ---
 
@@ -301,12 +363,12 @@ concurrency at 4 requests.
 
 | Tool | Arguments | Returns |
 |---|---|---|
-| `magi_consult` | `topic`, `context?`, `sessionId?`, `participants?` | `{mode, synthesis, units}` |
-| `magi_plan` | `topic`, `context?`, `sessionId?`, `participants?` | `{mode, plans[]}` |
-| `magi_review` | `subject`, `focus?`, `sessionId?`, `participants?` | `{mode, overall, totalFindings, units}` |
-| `magi_veto` | `action`, `context?`, `sessionId?`, `participants?` | `{mode, verdict, votes}` |
+| `magi_consult` | `topic`, `context?`, `sessionId?`, `profile?`, `participants?` | `{mode, synthesis, units}` |
+| `magi_plan` | `topic`, `context?`, `sessionId?`, `profile?`, `participants?` | `{mode, plans[]}` |
+| `magi_review` | `subject`, `focus?`, `sessionId?`, `profile?`, `participants?` | `{mode, overall, totalFindings, units}` |
+| `magi_veto` | `action`, `context?`, `sessionId?`, `profile?`, `participants?` | `{mode, verdict, votes}` |
 | `magi_live` | `sessionId?` | All session progress (or one session) |
-| `magi_config` | `action` (`show`/`set`/`reload`/`snippet`), `key?`, `value?` | Settings display / change / reload / install snippets |
+| `magi_config` | `action` (`profiles`/`show`/`set`/`reload`/`snippet`), `profile?`, `target?`, `key?`, `value?` | Profile/settings display, change and reload |
 
 Input limits: `subject` 60 K, `topic` 8 K, `context` 20 K characters; review
 subjects above 45 K are auto-compressed (risk comments kept, omissions
@@ -323,10 +385,16 @@ keeps BALTHASAR — the veto seat cannot be deselected).
 - "OpenCode用の設定を出して" → `magi_config {action:"snippet", key:"opencode", value:"stdio"}`
 
 Rules: only non-secret keys are settable (`<UNIT>_MODEL`, `<UNIT>_BASE_URL`,
-`<UNIT>_MAX_TOKENS`, `<UNIT>_JSON_MODE`, `MAGI_ENV_FILE`), changes are written
-to `.env.local` (comments preserved) and applied immediately. API keys are
-**never** accepted through model context — edit `.env.local` or use the VS
-Code extension's SecretStorage import.
+`<UNIT>_MAX_TOKENS`, `<UNIT>_JSON_MODE`, `MAGI_ENV_FILE`, `MAGI_PROFILE`,
+`MAGI_PROFILES`), changes are written atomically to `.env.local` (comments
+preserved) and applied to new calls. Set writes to the active default profile by
+default; use `target:"base"` for legacy base entries. `value:""` deletes a key.
+With `profile`, short unit keys expand to profile-specific keys (profile URLs
+require direct editing to protect the URL/key pair). API key **values** are
+never accepted through model context, but `value:""` can safely delete a key
+(profile URL/key pairs are deleted together). Edit `.env.local` or use the VS
+Code extension's SecretStorage import otherwise. HTTP disables set/reload
+unless `--allow-config-write` is explicit.
 
 ### 3.2.1 Switching stdio ↔ http with one button
 
@@ -350,6 +418,52 @@ you to run `/reload`. Or use the built-in `/mcps` panel to connect/disconnect.
 
 Snippets are also available from any harness via
 `magi_config {action:"snippet", key:"<target>", value:"<transport>"}`.
+
+### 3.2.2 Switching model profiles in conversation
+
+You do not need to type JSON to switch profiles. With an MCP-capable agent, ask
+in natural language and the agent adds the `profile` argument:
+
+- "Review this diff with the **frontier** profile"
+  → `magi_review {subject:"...", profile:"frontier"}`
+- "Consult the **balanced** profile on this design decision"
+  → `magi_consult {topic:"...", profile:"balanced"}`
+- "Use **frontier** for this destructive-action veto"
+  → `magi_veto {action:"...", profile:"frontier"}`
+- "Show the MAGI settings" → `magi_config {action:"show"}`
+- "List the MAGI profiles" → `magi_config {action:"profiles"}`
+
+Calls that omit `profile` use the default `MAGI_PROFILE` from `.env.local`.
+
+| Use case | Profile |
+|---|---|
+| Routine review or quick check | `flash` |
+| Pre-commit review, design discussion, ordinary plan | `balanced` |
+| Important architecture decision, pre-release review | `frontier` |
+| Veto before an irreversible action | `frontier` |
+| Not specified | `MAGI_PROFILE` default |
+
+To change the default, edit `.env.local`:
+
+```dotenv
+MAGI_PROFILE=balanced
+```
+
+Then restart the resident HTTP server or run `/reload` for stdio. Over stdio,
+`magi_config {action:"set", key:"MAGI_PROFILE", value:"balanced"}` is also
+available. HTTP config writes require an explicit `--allow-config-write`.
+
+**Bundled slash-command limitation:** `/magi-review` and the other commands do
+not currently parse `--profile` explicitly. State "with the frontier profile"
+in the request, or ask the agent to call `magi_review` directly. The commands can
+be extended to support `--profile` if needed.
+
+**Manual interaction is required when:**
+
+- calling the HTTP API directly without an MCP agent;
+- the agent does not select a MAGI tool;
+- the HTTP server is read-only and you need `magi_config set/reload`;
+- changing API key values (edit `.env.local` or use the VS Code SecretStorage import).
 
 ### 3.3 When to use it
 
@@ -395,7 +509,7 @@ Full threat model: [SECURITY.md](SECURITY.md).
 
 ```bash
 npm run build           # core + dist/mcp
-npm test                # 200 offline tests (core) + 60 extension tests
+npm test                # 182 offline tests (core) + 66 extension tests
 npm run mcp:smoke       # protocol check, no LLM calls
 npm run mcp:security    # HTTP auth / Host / Origin / body caps
 npm run compress:bench  # compression profile (node --expose-gc)
