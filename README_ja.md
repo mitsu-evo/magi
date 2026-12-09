@@ -94,12 +94,14 @@ MAGIは **重視する基準の異なる3つを並列に動かし**、fail-close
 ```bash
 git clone <this repo>
 cd magi
-./install.sh               # macOS / Linux / WSL / Git Bash
+./magi-setup/install.sh    # macOS / Linux / WSL / Git Bash
 # オプション: --with-extension  --test  --check  --dir <path>
 ```
 
-`install.sh` は依存関係の導入・ビルド・`.env.local` の作成（--check で
-ドライラン）をまとめて行います。手動で行う場合:
+`magi-setup/install.sh` は依存関係の導入・ビルド・`.env.local` の作成・
+OpenCode 連携 (MCP 登録 + コマンド/スキル)・`magi.vsix` の導入
+(`code` CLI がある場合) まで行います (`--check` でドライラン)。
+手動で行う場合:
 
 ```bash
 npm install

@@ -12,8 +12,9 @@ extension/skill/
 
 # Packaged extension
 *.vsix
+!magi-setup/magi.vsix
 
-# Secrets — never commit
+# Secrets 窶・never commit
 .env.local
 .env.local.*
 !.env.local.example
