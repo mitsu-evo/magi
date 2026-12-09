@@ -89,25 +89,71 @@ MAGIは **重視する基準の異なる3つを並列に動かし**、fail-close
 - 設定する各プロバイダのAPIキー（OpenAI互換エンドポイントなら何でも）
 - 任意：拡張機能を使う場合は VS Code **1.90 以上**
 
-### 2.2 ソースからビルド
+### 2.2 インストール方法（ソースからビルド）
+
+MAGI は Node.js 20 以上で動きます。次のどちらかの方法でインストールしてください。
+どちらも最後に `.env.local` へ API キーを記入する作業だけ手作業で残ります。
+
+#### 方法A: コマンドでインストール（おすすめ）
+
+ターミナル（macOS/Linux/WSL）または PowerShell（Windows）を開いて:
 
 ```bash
-git clone <this repo>
+git clone https://github.com/mitsu-evo/magi.git
 cd magi
-./magi-setup/install.sh    # macOS / Linux / WSL / Git Bash
-# オプション: --with-extension  --test  --check  --dir <path>
+./magi-setup/install.sh
 ```
 
-`magi-setup/install.sh` は依存関係の導入・ビルド・`.env.local` の作成・
-OpenCode 連携 (MCP 登録 + コマンド/スキル)・`magi.vsix` の導入
-(`code` CLI がある場合) まで行います (`--check` でドライラン)。
-手動で行う場合:
+Windows の PowerShell の場合:
+
+```powershell
+git clone https://github.com/mitsu-evo/magi.git
+cd magi
+powershell -ExecutionPolicy Bypass -File .\magi-setup\magi-setup.ps1
+```
+
+このコマンド1つで、次のことが自動で行われます:
+
+1. Node.js 20+ かどうかの確認
+2. `npm install`（依存関係の導入）と `npm run build`（ビルド）
+3. `.env.local` の作成（まだ無い場合。API キーは後で記入）
+4. OpenCode への登録（`mcp.servers.magi` の追加 + コマンド/スキルの配置）
+5. `magi.vsix` の VS Code への導入（`code` コマンドがある場合のみ）
+
+うまく行かないときは `--check`（Windows: `-Check`）を付けると、変更せずに
+何が行われるかだけ確認できます。
+
+#### 方法B: GUI でインストール（マウス中心）
+
+1. GitHub のリポジトリページ右上の緑の **「Code」** ボタン → **「Download ZIP」** をクリック
+2. ダウンロードした ZIP を展開（右クリック →「すべて展開」など）
+3. **Windows**: 展開したフォルダ内の `magi-setup\magi-setup.exe` をダブルクリック
+   - 「Windows によって PC が保護されました」と出たら **「詳細情報」→「実行」**
+   - 黒い画面が開いて自動でインストールが進みます。終わったら閉じて OK
+4. **macOS / Linux**: 展開したフォルダを開いた状態でターミナルを1行だけ実行
+   - macOS: フォルダを右クリック →「フォルダに新規ターミナル」
+   - Linux: フォルダ内で右クリック →「端末で開く」
+   - 実行するコマンド: `./magi-setup/install.sh`
+   - ※ `.sh` はダブルクリックでは動きません
+5. **VS Code 拡張だけを GUI で入れる場合**:
+   VS Code の拡張機能ビュー → 右上「…」→ **「VSIX からのインストール...」** →
+   展開したフォルダの `magi-setup/magi.vsix` を選択
+6. **API キーの記入**: 展開したフォルダの `.env.local` をメモ帳や VS Code で開き、
+   MELCHIOR / BALTHASAR / CASPER の3つのキーを書き換えて保存
+   （VS Code 拡張の `MAGI: APIキーを設定` から入れることもできます）
+
+#### 手動でビルドする場合（上級者向け）
+
+自動スクリプトを使わずに自分で実行する場合:
 
 ```bash
 npm install
 npm install --prefix extension
 npm run build
 ```
+
+この後、`.env.local` を `.env.local.example` からコピーして作成し、
+OpenCode を使う場合は `~/.config/opencode/opencode.jsonc` へ手動で登録します。
 
 ### 2.3 プロバイダの設定
 

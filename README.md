@@ -94,25 +94,71 @@ synthesis), `plan` and `review` three. See [3.3 When to use it](#33-when-to-use-
 - One API key per configured provider (any OpenAI-compatible endpoint)
 - Optional: VS Code **1.90+** for the extension
 
-### 2.2 Build from source
+### 2.2 Installation (build from source)
+
+MAGI runs on Node.js 20+. Pick one of the two methods below. Both leave only
+one manual step: putting your API keys into `.env.local`.
+
+#### Method A: command line (recommended)
+
+Open a terminal (macOS/Linux/WSL) or PowerShell (Windows):
 
 ```bash
-git clone <this repo>
+git clone https://github.com/mitsu-evo/magi.git
 cd magi
-./magi-setup/install.sh      # macOS / Linux / WSL / Git Bash
-# options: --with-extension  --test  --check  --dir <path>
+./magi-setup/install.sh
 ```
 
-`magi-setup/install.sh` installs dependencies, builds, creates `.env.local`
-when missing, registers the OpenCode MCP entry + commands/skill, and installs
-`magi-setup/magi.vsix` into VS Code when the `code` CLI is available
-(`--check` = dry run). To do it manually:
+On Windows PowerShell:
+
+```powershell
+git clone https://github.com/mitsu-evo/magi.git
+cd magi
+powershell -ExecutionPolicy Bypass -File .\magi-setup\magi-setup.ps1
+```
+
+That single command:
+
+1. checks Node.js 20+
+2. runs `npm install` and `npm run build`
+3. creates `.env.local` when missing (keys are added later)
+4. registers MAGI in OpenCode (`mcp.servers.magi` + commands/skill)
+5. installs `magi.vsix` into VS Code when the `code` CLI is available
+
+If something looks wrong, add `--check` (`-Check` on Windows) to see what
+would happen without changing anything.
+
+#### Method B: GUI (mouse-driven)
+
+1. On the GitHub repo page, click the green **Code** button → **Download ZIP**
+2. Extract the ZIP (right-click → Extract All, etc.)
+3. **Windows**: double-click `magi-setup\magi-setup.exe` in the extracted folder
+   - If SmartScreen appears, choose **More info → Run anyway**
+   - A console window opens and the install runs automatically
+4. **macOS / Linux**: open the extracted folder and run one line in a terminal
+   - macOS: right-click the folder → "New Terminal at Folder"
+   - Linux: right-click inside the folder → "Open in Terminal"
+   - Command: `./magi-setup/install.sh`
+   - (double-clicking the `.sh` file does nothing)
+5. **VS Code extension only, via GUI**:
+   Extensions view → "..." menu → **Install from VSIX...** →
+   pick `magi-setup/magi.vsix` from the extracted folder
+6. **Add API keys**: open `.env.local` in Notepad / VS Code and replace the
+   three keys, then save. You can also use `MAGI: APIキーを設定` from the
+   extension.
+
+#### Manual build (advanced)
+
+If you prefer to run everything yourself:
 
 ```bash
 npm install
 npm install --prefix extension
 npm run build
 ```
+
+Then copy `.env.local.example` to `.env.local` and, for OpenCode, register the
+MCP server manually in `~/.config/opencode/opencode.jsonc`.
 
 ### 2.3 Configure providers
 
