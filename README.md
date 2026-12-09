@@ -135,11 +135,19 @@ would happen without changing anything.
 3. **Windows**: double-click `magi-setup\magi-setup.exe` in the extracted folder
    - If SmartScreen appears, choose **More info → Run anyway**
    - A console window opens and the install runs automatically
-4. **macOS / Linux**: open the extracted folder and run one line in a terminal
+4. **macOS / Linux**: open a terminal in the extracted folder (`magi-main` etc.)
+   and run:
+
+   ```bash
+   bash ./magi-setup/install.sh
+   ```
+
+   - The terminal must be in the folder that contains `magi-setup` (the repo root).
+     Check with `ls`.
    - macOS: right-click the folder → "New Terminal at Folder"
    - Linux: right-click inside the folder → "Open in Terminal"
-   - Command: `./magi-setup/install.sh`
-   - (double-clicking the `.sh` file does nothing)
+   - Use `bash` explicitly: ZIP downloads may not carry the executable bit
+   - Double-clicking the `.sh` file does nothing
 5. **VS Code extension only, via GUI**:
    Extensions view → "..." menu → **Install from VSIX...** →
    pick `magi-setup/magi.vsix` from the extracted folder

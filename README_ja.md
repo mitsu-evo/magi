@@ -130,11 +130,19 @@ powershell -ExecutionPolicy Bypass -File .\magi-setup\magi-setup.ps1
 3. **Windows**: 展開したフォルダ内の `magi-setup\magi-setup.exe` をダブルクリック
    - 「Windows によって PC が保護されました」と出たら **「詳細情報」→「実行」**
    - 黒い画面が開いて自動でインストールが進みます。終わったら閉じて OK
-4. **macOS / Linux**: 展開したフォルダを開いた状態でターミナルを1行だけ実行
+4. **macOS / Linux**: 展開したフォルダ（`magi-main` など）でターミナルを開き、
+   次のコマンドを実行します:
+
+   ```bash
+   bash ./magi-setup/install.sh
+   ```
+
+   - ターミナルは `magi-setup` フォルダが見える場所（リポジトリ直下）で開いてください
+     （`ls` で `magi-setup` が表示されるか確認）
    - macOS: フォルダを右クリック →「フォルダに新規ターミナル」
    - Linux: フォルダ内で右クリック →「端末で開く」
-   - 実行するコマンド: `./magi-setup/install.sh`
-   - ※ `.sh` はダブルクリックでは動きません
+   - ZIP ダウンロード版は実行権限が付かないことがあるため、`bash` 経由で実行します
+   - ※ `.sh` ファイルのダブルクリックでは何も起きません
 5. **VS Code 拡張だけを GUI で入れる場合**:
    VS Code の拡張機能ビュー → 右上「…」→ **「VSIX からのインストール...」** →
    展開したフォルダの `magi-setup/magi.vsix` を選択
