@@ -84,6 +84,7 @@ export function activate(context: vscode.ExtensionContext): void {
   register("magi.mcp.toggleTransport", () => runToggleTransport());
   register("magi.mcp.startServer", () => runStartServer());
   register("magi.mcp.stopServer", async () => runStopServer());
+  register("magi.mcp.restartServer", () => runRestartServer());
   register("magi.mcp.copyConfig", () => runCopyConfig());
   register("magi.mcp.guide", () => runGuide());
   register("magi.installSkill", () => runInstallSkill());
@@ -172,6 +173,7 @@ export function activate(context: vscode.ExtensionContext): void {
           { label: "$(arrow-left-right) トランスポートを切替 (stdio ↔ http)", command: "magi.mcp.toggleTransport" },
           { label: "$(play) MCP HTTPサーバーを起動", command: "magi.mcp.startServer" },
           { label: "$(debug-stop) MCP HTTPサーバーを停止", command: "magi.mcp.stopServer" },
+          { label: "$(debug-restart) MCP HTTPサーバーを再起動", command: "magi.mcp.restartServer" },
           { label: "$(clippy) MCP設定スニペットをコピー", command: "magi.mcp.copyConfig" },
           { label: "$(book) MCP導入ガイドを開く", command: "magi.mcp.guide" },
           { label: "$(tools) SKILL.md をエージェントにインストール", command: "magi.installSkill" },
@@ -1695,7 +1697,14 @@ function mcpTransport(): "stdio" | "http" {
 function mcpUrl(): string {
   const host = settings().get<string>("mcp.host") || "127.0.0.1";
   const port = settings().get<number>("mcp.port") ?? 8765;
-  return `http://${host}:${port}/mcp`;
+  const urlHost = host.includes(":") ? `[${host.replace(/^\[|\]$/g, "")}]` : host;
+  return `http://${urlHost}:${port}/mcp`;
+}
+
+function mcpHttpLogFile(): string {
+  const logDir = path.join(os.homedir(), ".magi", "logs");
+  fsSync.mkdirSync(logDir, { recursive: true });
+  return path.join(logDir, "magi-http.err.log");
 }
 
 function updateMcpStatus(): void {
@@ -1848,11 +1857,14 @@ async function killMagiServer(port: number, serverPath: string): Promise<{ kille
   return { killed: true };
 }
 
-async function runStartServer(): Promise<void> {
+async function runStartServer(quiet = false): Promise<void> {
   const host = settings().get<string>("mcp.host") || "127.0.0.1";
   const port = settings().get<number>("mcp.port") ?? 8765;
   const url = mcpUrl();
   if (await isHttpUp(host, port)) {
+    if (quiet) {
+      throw new Error(`停止後もMCP HTTPサーバーが応答しています (${url})`);
+    }
     await vscode.window.showInformationMessage(
       `MAGI: MCP HTTPサーバーは既に稼働しています (${url})`,
     );
@@ -1866,9 +1878,7 @@ async function runStartServer(): Promise<void> {
   }
   // Detached: the server outlives VS Code. stderr goes to a log file so
   // diagnostics survive the parent exit (stdout is MCP-quiet in http mode).
-  const logDir = extensionContext?.globalStorageUri.fsPath ?? process.env.TEMP ?? ".";
-  fsSync.mkdirSync(logDir, { recursive: true });
-  const logFile = path.join(logDir, "magi-http.log");
+  const logFile = mcpHttpLogFile();
   const logFd = fsSync.openSync(logFile, "a");
   const child = spawn(process.execPath, [serverPath, "--transport", "http", "--host", host, "--port", String(port)], {
     detached: true,
@@ -1894,29 +1904,42 @@ async function runStartServer(): Promise<void> {
   }
   updateMcpStatus();
 
-  const copy = await vscode.window.showInformationMessage(
-    `MAGI: MCP HTTPサーバーを起動しました (${url})。VS Code を閉じても稼働します。`,
-    "URLをコピー",
-    "閉じる",
-  );
-  if (copy === "URLをコピー") {
-    await vscode.env.clipboard.writeText(url);
+  if (!quiet) {
+    const copy = await vscode.window.showInformationMessage(
+      `MAGI: MCP HTTPサーバーを起動しました (${url})。VS Code を閉じても稼働します。`,
+      "URLをコピー",
+      "閉じる",
+    );
+    if (copy === "URLをコピー") {
+      await vscode.env.clipboard.writeText(url);
+    }
   }
 }
 
-async function runStopServer(): Promise<void> {
+async function runStopServer(quiet = false): Promise<void> {
   const host = settings().get<string>("mcp.host") || "127.0.0.1";
   const port = settings().get<number>("mcp.port") ?? 8765;
   if (mcpProcess) {
     mcpProcess.child.kill();
     mcpProcess = undefined;
+    for (let i = 0; i < 6 && (await isHttpUp(host, port)); i++) {
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    if (await isHttpUp(host, port)) {
+      updateMcpStatus();
+      throw new Error(`MCP HTTPサーバーが停止後も応答しています (${mcpUrl()})`);
+    }
     updateMcpStatus();
     outputChannel?.appendLine("[mcp] stopped");
-    vscode.window.showInformationMessage("MAGI: MCP HTTPサーバーを停止しました。");
+    if (!quiet) {
+      vscode.window.showInformationMessage("MAGI: MCP HTTPサーバーを停止しました。");
+    }
     return;
   }
   if (!(await isHttpUp(host, port))) {
-    vscode.window.showInformationMessage("MAGI: MCP HTTPサーバーは起動していません。");
+    if (!quiet) {
+      vscode.window.showInformationMessage("MAGI: MCP HTTPサーバーは起動していません。");
+    }
     return;
   }
   const result = await killMagiServer(port, mcpServerPath());
@@ -1932,10 +1955,63 @@ async function runStopServer(): Promise<void> {
     stopped = !(await isHttpUp(host, port));
   }
   if (!stopped) {
+    updateMcpStatus();
     throw new Error(`ポート ${port} のプロセスを停止できませんでした。タスクマネージャーで node.exe を確認してください。`);
   }
+  updateMcpStatus();
   outputChannel?.appendLine(`[mcp] stopped (port ${port})`);
-  vscode.window.showInformationMessage("MAGI: MCP HTTPサーバーを停止しました。");
+  if (!quiet) {
+    vscode.window.showInformationMessage("MAGI: MCP HTTPサーバーを停止しました。");
+  }
+}
+
+async function runRestartServer(): Promise<void> {
+  const url = mcpUrl();
+  const serverPath = mcpServerPath();
+  if (!fsSync.existsSync(serverPath)) {
+    throw new Error(
+      `server.js が見つかりません: ${serverPath}。npm run build を実行するか、magi.mcp.serverPath を設定してください。`,
+    );
+  }
+  outputChannel?.appendLine(`[mcp] restart requested (${url})`);
+  let restartSucceeded = false;
+  await vscode.window.withProgress(
+    { location: vscode.ProgressLocation.Notification, title: "MAGI: HTTPサーバーを再起動中" },
+    async (progress) => {
+      progress.report({ message: "停止中…" });
+      await runStopServer(true);
+      progress.report({ message: "起動とhealthz確認中…" });
+      try {
+        await runStartServer(true);
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        updateMcpStatus();
+        outputChannel?.appendLine(`[mcp] restart failed after stop: ${detail}`);
+        const action = await vscode.window.showErrorMessage(
+          `MAGI: HTTPサーバーの再起動に失敗しました。状態を確認してください: ${detail}`,
+          "出力ログを開く",
+        );
+        if (action === "出力ログを開く") {
+          outputChannel?.show();
+        }
+        return;
+      }
+      restartSucceeded = true;
+      updateMcpStatus();
+      outputChannel?.appendLine(`[mcp] restarted (${url})`);
+    },
+  );
+  if (!restartSucceeded) {
+    return;
+  }
+  const copy = await vscode.window.showInformationMessage(
+    `MAGI: MCP HTTPサーバーを再起動しました (${url})。`,
+    "URLをコピー",
+    "閉じる",
+  );
+  if (copy === "URLをコピー") {
+    await vscode.env.clipboard.writeText(url);
+  }
 }
 
 async function runCopyConfig(): Promise<void> {

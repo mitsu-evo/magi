@@ -123,7 +123,9 @@ That single command:
 1. checks Node.js 20+
 2. runs `npm install` and `npm run build`
 3. creates `.env.local` when missing (keys are added later)
-4. registers MAGI in OpenCode (`mcp.servers.magi` + commands/skill)
+4. agent integrations when detected:
+   OpenCode (`mcp.servers.magi` + commands/skill), Claude Code (user-scope
+   MCP + commands/skill), Codex CLI (`config.toml` MCP + prompts/skill)
 5. installs `magi.vsix` into VS Code when the `code` CLI is available
 
 If something looks wrong, add `--check` (`-Check` on Windows) to see what
@@ -238,8 +240,9 @@ each profile, and `show` reports the origin of every value (`profile_env`,
 **Endpoint credential guard:** a profile must define `BASE_URL` and `API_KEY` as
 a pair. Defining only one is rejected, even when the URL equals the base URL.
 This prevents a profile-specific key from being sent to an unintended inherited
-endpoint. Edit profile URL/key pairs directly in `.env.local` (secret writes
-through MCP remain forbidden). `MAGI_PROFILE` defaults MCP calls only; existing
+endpoint. Set profile URL/key pairs with the VS Code SecretStorage import (or
+`.env.local` for the secret value; secret writes through MCP remain forbidden).
+`MAGI_PROFILE` defaults MCP calls only; existing
 unprofiled VS Code and direct-core calls retain legacy behaviour. An unregistered
 `MAGI_PROFILE` is reported at startup and through `defaultProfileError` in
 `magi_config {action:"profiles"}`.
@@ -247,7 +250,7 @@ unprofiled VS Code and direct-core calls retain legacy behaviour. An unregistere
 ### 2.4 Verify without spending money
 
 ```bash
-npm test             # 248 offline tests
+npm test             # 257 offline tests
 npm run mcp:smoke    # MCP protocol over stdio + HTTP
 npm run mcp:security # HTTP auth / Host / Origin / body caps
 ```
@@ -263,7 +266,7 @@ code --install-extension magi-setup/magi.vsix   # or: VS Code > Extensions > ...
 
 # rebuild from source instead:
 npm run ext:package
-code --install-extension extension/magi-0.2.1.vsix
+code --install-extension extension/magi-0.3.0.vsix
 ```
 
 Commands: consult, plan, review, veto, key setup, `.env.local` import, history,
@@ -297,9 +300,10 @@ drop the whole `mcp` section:
 ```
 
 Slash commands (`/magi-plan`, `/magi-review`, `/magi-consult`, `/magi-veto`,
-`/magi-config`, `/magi-doctor`, `/magi-transport`) ship in
+`/magi-config`, `/magi-doctor`, `/magi-transport`, `/magi-restart`) ship in
 [`integrations/opencode/commands/`](integrations/opencode/commands) — copy the
-`magi` folder into `~/.config/opencode/commands/`. Config changes are picked up
+`magi` folder into `~/.config/opencode/commands/`. `/magi-restart` verifies the
+PID and command line before stopping and restarting only the MAGI HTTP server. Config changes are picked up
 live; run `/reload` if needed.
 
 **Switching transports from the OpenCode UI**: register both entries (`magi`
@@ -353,7 +357,9 @@ Browser-originated requests (`Origin` header) and non-loopback `Host` headers
 are rejected — a DNS-rebinding defence. Bodies are capped at 2 MB and
 concurrency at 4 requests. **HTTP disables `magi_config` set/reload by default**
 so a shared client cannot rewrite `.env.local` or another client's default
-profile. Opt in explicitly with `--allow-config-write` only when required.
+profile. Do not enable `--allow-config-write` on the resident server; when a
+non-secret setting must change, `scripts/config-write.mjs` starts a temporary
+loopback server, performs the change, and stops it.
 
 ---
 
@@ -381,20 +387,27 @@ keeps BALTHASAR — the veto seat cannot be deselected).
 `magi_config` makes settings part of the conversation, in any harness:
 
 - "MAGIの設定を見せて" → `magi_config {action:"show"}`
-- "MELCHIORのモデルをXに変えて" → `magi_config {action:"set", key:"MELCHIOR_MODEL", value:"X"}`
+- "MELCHIORのモデルをXに変えて" → `scripts\config-write.mjs --key MELCHIOR_MODEL --value X`
 - "OpenCode用の設定を出して" → `magi_config {action:"snippet", key:"opencode", value:"stdio"}`
 
-Rules: only non-secret keys are settable (`<UNIT>_MODEL`, `<UNIT>_BASE_URL`,
-`<UNIT>_MAX_TOKENS`, `<UNIT>_JSON_MODE`, `MAGI_ENV_FILE`, `MAGI_PROFILE`,
-`MAGI_PROFILES`), changes are written atomically to `.env.local` (comments
-preserved) and applied to new calls. Set writes to the active default profile by
-default; use `target:"base"` for legacy base entries. `value:""` deletes a key.
-With `profile`, short unit keys expand to profile-specific keys (profile URLs
-require direct editing to protect the URL/key pair). API key **values** are
-never accepted through model context, but `value:""` can safely delete a key
-(profile URL/key pairs are deleted together). Edit `.env.local` or use the VS
-Code extension's SecretStorage import otherwise. HTTP disables set/reload
-unless `--allow-config-write` is explicit.
+Rules: do not hand-edit `.env.local` for ordinary settings. Use the one-shot
+writer, which starts a temporary loopback server with `--allow-config-write`,
+runs `magi_config set` → `reload` → `show`, and stops it:
+
+```powershell
+node <repo>\scripts\config-write.mjs --key MAGI_PROFILE --value balanced
+node <repo>\scripts\config-write.mjs --key MELCHIOR_MODEL --value deepseek-v4.1-flash --profile balanced
+node <repo>\scripts\config-write.mjs --key CASPER_MAX_TOKENS --delete
+```
+
+It accepts only non-secret settings (`MAGI_PROFILE`, `<UNIT>_MODEL`,
+`<UNIT>_MAX_TOKENS`, `<UNIT>_JSON_MODE`). Changes are written atomically to
+`.env.local` (comments, line endings and the original byte encoding preserved)
+and applied to new calls. `--target` is for `<UNIT>_*` only; do not combine it
+with `MAGI_PROFILE`. `<UNIT>_BASE_URL` and `<UNIT>_API_KEY` are not handled by
+this path: use the VS Code SecretStorage import for API key **values**
+(`.env.local` editing is the last resort). The resident HTTP server keeps
+set/reload disabled; never run it with `--allow-config-write`.
 
 ### 3.2.1 Switching stdio ↔ http with one button
 
@@ -403,7 +416,8 @@ unless `--allow-config-write` is explicit.
 | Command | What it does |
 |---|---|
 | `MAGI: MCPトランスポートを切替` | Flips `magi.mcp.transport` (stdio ↔ http); offers to start/stop the HTTP server accordingly |
-| `MAGI: MCP HTTPサーバーを起動 / 停止` | Runs `node dist/mcp/server.js --transport http` as a **detached process** that survives the VS Code exit; run state is detected via `/healthz`, stderr is logged to the extension storage, and the PID is recorded. Stop verifies the target before killing: only a process whose command line is the MAGI `server.js` (or the recorded PID) is stopped — an unrelated listener on that port is **refused**, not killed. The server binds to loopback unless `magi.mcp.host` is explicitly changed (non-loopback requires `MAGI_MCP_TOKEN`), and the actual bind is logged at startup. |
+| `MAGI: MCP HTTPサーバーを起動 / 停止` | Runs `node dist/mcp/server.js --transport http` as a **detached process** that survives the VS Code exit; run state is detected via `/healthz`, stderr is logged to `~/.magi/logs/magi-http.err.log`, and the PID is recorded. Stop verifies the target before killing: only a process whose command line is the MAGI `server.js` (or the recorded PID) is stopped — an unrelated listener on that port is **refused**, not killed. The server binds to loopback unless `magi.mcp.host` is explicitly changed (non-loopback requires `MAGI_MCP_TOKEN`), and the actual bind is logged at startup. |
+| `MAGI: MCP HTTPサーバーを再起動` | Safely stops the running server, waits for the port to close, then starts it again on the same host and port. If it was not running, it simply starts it. Use this to apply API key/URL changes or server settings. Ordinary profile changes use the one-shot `scripts/config-write.mjs` instead. |
 | `MAGI: MCP設定スニペットをコピー` | Pick a destination (OpenCode / Claude Desktop / Claude Code / Codex / HTTP URL) — the matching config snippet for the current transport is copied to the clipboard, ready to paste into the target JSON |
 | `MAGI: MCP導入ガイドを開く` | Opens a settings-style panel showing **all harness snippets at once**, with a transport toggle and a copy button per block |
 | `MAGI: 審議パネルを開く` | Focuses the sidebar deliberation window |
@@ -415,6 +429,9 @@ Related settings: `magi.mcp.transport`, `magi.mcp.host`, `magi.mcp.port`,
 `integrations/opencode/commands/`): flips the `disabled` flags between the
 `magi` (stdio) and `magi-http` (http) entries in `opencode.jsonc`, then asks
 you to run `/reload`. Or use the built-in `/mcps` panel to connect/disconnect.
+After API key/URL changes, use `/magi-restart` (or `npm run mcp:restart`) to
+restart the resident HTTP server safely. Ordinary profile changes use the
+one-shot `scripts/config-write.mjs` and do not require this restart.
 
 Snippets are also available from any harness via
 `magi_config {action:"snippet", key:"<target>", value:"<transport>"}`.
@@ -443,15 +460,18 @@ Calls that omit `profile` use the default `MAGI_PROFILE` from `.env.local`.
 | Veto before an irreversible action | `frontier` |
 | Not specified | `MAGI_PROFILE` default |
 
-To change the default, edit `.env.local`:
+To change the default, use the one-shot writer (do not hand-edit `.env.local`):
 
-```dotenv
-MAGI_PROFILE=balanced
+```powershell
+node <repo>\scripts\config-write.mjs --key MAGI_PROFILE --value balanced
 ```
 
-Then restart the resident HTTP server or run `/reload` for stdio. Over stdio,
+It starts a temporary loopback server, performs the change, and stops it. Verify
+with `magi_config {action:"show"}`. If the resident server does not pick up the
+file change, run `/magi-restart` (or `npm run mcp:restart`) *without*
+`--allow-config-write`. Over stdio,
 `magi_config {action:"set", key:"MAGI_PROFILE", value:"balanced"}` is also
-available. HTTP config writes require an explicit `--allow-config-write`.
+available. Never leave a resident HTTP server running with config writes enabled.
 
 **Bundled slash-command limitation:** `/magi-review` and the other commands do
 not currently parse `--profile` explicitly. State "with the frontier profile"
@@ -462,8 +482,11 @@ be extended to support `--profile` if needed.
 
 - calling the HTTP API directly without an MCP agent;
 - the agent does not select a MAGI tool;
-- the HTTP server is read-only and you need `magi_config set/reload`;
-- changing API key values (edit `.env.local` or use the VS Code SecretStorage import).
+- the HTTP server is read-only and you need a non-secret config change
+  (`node <repo>\scripts\config-write.mjs ...`; do not enable config writes on the
+  resident server);
+- changing API key values (use the VS Code SecretStorage import; `.env.local`
+  editing is the last resort).
 
 ### 3.3 When to use it
 
@@ -509,7 +532,7 @@ Full threat model: [SECURITY.md](SECURITY.md).
 
 ```bash
 npm run build           # core + dist/mcp
-npm test                # 182 offline tests (core) + 66 extension tests
+npm test                # 191 offline tests (core) + 66 extension tests
 npm run mcp:smoke       # protocol check, no LLM calls
 npm run mcp:security    # HTTP auth / Host / Origin / body caps
 npm run compress:bench  # compression profile (node --expose-gc)

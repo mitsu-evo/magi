@@ -1,6 +1,6 @@
 {
   "name": "magi",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Three LLM advisors, one verdict: consult, plan, review and veto over a shared TypeScript core, with a VS Code extension and an MCP server (stdio + HTTP).",
   "type": "module",
   "license": "MIT",
@@ -38,6 +38,8 @@
     "smoke": "node scripts/live-smoke.mjs",
     "ci:review": "node scripts/review-diff.mjs",
     "mcp:smoke": "node scripts/mcp-smoke.mjs",
+    "mcp:restart": "node scripts/restart-http.mjs",
+    "mcp:config-write": "node scripts/config-write.mjs",
     "mcp:live": "node scripts/mcp-live.mjs",
     "mcp:security": "node scripts/http-security.mjs",
     "mcp:compress": "node scripts/compress-check.mjs",
@@ -51,6 +53,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "smol-toml": "^1.9.1",
     "zod": "^4.6.7"
   }
 }

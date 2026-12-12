@@ -24,6 +24,11 @@ REPO_URL="${MAGI_REPO_URL:-https://github.com/mitsu-evo/magi.git}"
 TARGET_DIR=""
 WITH_EXTENSION=0
 WITH_OPENCODE=1
+WITH_CLAUDE=1
+WITH_CODEX=1
+FORCE_CLAUDE=0
+FORCE_CODEX=0
+FORCE_AGENT_MCP=0
 SKIP_VSIX=0
 FORCE_MCP=0
 CHECK_ONLY=0
@@ -40,6 +45,11 @@ Usage: ./install.sh [options]
   --check, --dry-run  print actions without changing anything
   --no-clone          never clone; require an existing checkout
   --no-opencode       skip OpenCode config / commands / skill
+  --no-claude         skip Claude Code config / commands / skill
+  --no-codex          skip Codex CLI config / prompts / skill
+  --with-claude       configure Claude Code even when not detected
+  --with-codex        configure Codex CLI even when not detected
+  --force-agent-mcp   replace stale Claude/Codex MCP entries
   --skip-extension    skip installing magi.vsix
   --force-mcp         overwrite an existing mcp.servers.magi entry
   -h, --help          show this help
@@ -56,6 +66,11 @@ while [ $# -gt 0 ]; do
             TARGET_DIR="$2"; shift 2 ;;
         --with-extension) WITH_EXTENSION=1; shift ;;
         --no-opencode) WITH_OPENCODE=0; shift ;;
+        --no-claude) WITH_CLAUDE=0; shift ;;
+        --no-codex) WITH_CODEX=0; shift ;;
+        --with-claude) FORCE_CLAUDE=1; shift ;;
+        --with-codex) FORCE_CODEX=1; shift ;;
+        --force-agent-mcp) FORCE_AGENT_MCP=1; shift ;;
         --skip-extension) SKIP_VSIX=1; shift ;;
         --force-mcp) FORCE_MCP=1; shift ;;
         --test) RUN_TESTS=1; shift ;;
@@ -65,6 +80,13 @@ while [ $# -gt 0 ]; do
         *) usage; die "unknown option: $1" ;;
     esac
 done
+
+if [ "$WITH_CLAUDE" -eq 0 ] && [ "$FORCE_CLAUDE" -eq 1 ]; then
+    die "--no-claude and --with-claude cannot be used together"
+fi
+if [ "$WITH_CODEX" -eq 0 ] && [ "$FORCE_CODEX" -eq 1 ]; then
+    die "--no-codex and --with-codex cannot be used together"
+fi
 
 if [ -n "${BASH_SOURCE:-}" ] && [ -n "${BASH_SOURCE[0]:-}" ]; then
     SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -123,6 +145,19 @@ elif command -v python >/dev/null 2>&1; then
     PY=python
 fi
 
+CLAUDE_CLI=0
+command -v claude >/dev/null 2>&1 && CLAUDE_CLI=1
+CODEX_CLI=0
+command -v codex >/dev/null 2>&1 && CODEX_CLI=1
+CLAUDE_DETECTED=0
+if [ "$WITH_CLAUDE" -eq 1 ] && { [ "$FORCE_CLAUDE" -eq 1 ] || [ "$CLAUDE_CLI" -eq 1 ] || [ -d "$HOME/.claude" ]; }; then
+    CLAUDE_DETECTED=1
+fi
+CODEX_DETECTED=0
+if [ "$WITH_CODEX" -eq 1 ] && { [ "$FORCE_CODEX" -eq 1 ] || [ "$CODEX_CLI" -eq 1 ] || [ -d "$HOME/.codex" ]; }; then
+    CODEX_DETECTED=1
+fi
+
 VSIX=""
 for candidate in "$SCRIPT_DIR"/*.vsix; do
     if [ -f "$candidate" ]; then VSIX="$candidate"; break; fi
@@ -144,7 +179,13 @@ if [ "$CHECK_ONLY" -eq 1 ]; then
         log info "would run: npm test && npm run mcp:smoke"
     fi
     if [ "$WITH_OPENCODE" -eq 1 ]; then
-        log info "would register mcp.servers.magi and copy commands/skills to ~/.config/opencode"
+        log info "would register mcp.servers.magi and install /magi-* commands (including /magi-restart) plus skills to ~/.config/opencode"
+    fi
+    if [ "$CLAUDE_DETECTED" -eq 1 ]; then
+        log info "would configure Claude Code MCP, commands and skill"
+    fi
+    if [ "$CODEX_DETECTED" -eq 1 ]; then
+        log info "would configure Codex CLI MCP, prompts and skill"
     fi
     if [ "$SKIP_VSIX" -eq 0 ] && [ -n "$VSIX" ]; then
         log info "would install VS Code extension: $(basename "$VSIX") (when code CLI exists)"
@@ -251,12 +292,58 @@ PY
         log ok "installed $label"
     }
 
+    MAGI_COMMANDS="consult plan review veto config doctor transport restart"
     if [ -d integrations/opencode/commands/magi ]; then
-        copy_with_backup integrations/opencode/commands/magi "$OC_DIR/commands/magi" "commands/magi (slash commands)"
+        for command in $MAGI_COMMANDS; do
+            if [ ! -f "integrations/opencode/commands/magi/$command.md" ]; then
+                log warn "missing slash command source: $command.md (re-clone/update MAGI)"
+            fi
+        done
+        set -- $MAGI_COMMANDS
+        command_count=$#
+        copy_with_backup integrations/opencode/commands/magi "$OC_DIR/commands/magi" "commands/magi ($command_count slash commands incl. /magi-restart)"
+        set --
+    else
+        log warn "commands/magi source not found: integrations/opencode/commands/magi"
     fi
     if [ -d skill/magi ]; then
         copy_with_backup skill/magi "$OC_DIR/skills/magi" "skills/magi (agent skill)"
     fi
+fi
+
+# --- Claude Code / Codex CLI -----------------------------------------------
+if [ "$WITH_OPENCODE" -eq 1 ] || [ "$CLAUDE_DETECTED" -eq 1 ] || [ "$CODEX_DETECTED" -eq 1 ]; then
+    STAMP=${STAMP:-$(date +%Y%m%d-%H%M%S)}
+    AGENT_ARGS=(scripts/install-agent-integrations.mjs
+        --server "$ROOT/dist/mcp/server.js"
+        --commands "$ROOT/integrations/opencode/commands/magi"
+        --skill "$ROOT/skill/magi"
+        --stamp "$STAMP")
+    if [ "$WITH_OPENCODE" -eq 1 ]; then AGENT_ARGS+=(--opencode); fi
+    if [ "$CLAUDE_DETECTED" -eq 1 ]; then AGENT_ARGS+=(--claude); fi
+    if [ "$CODEX_DETECTED" -eq 1 ]; then AGENT_ARGS+=(--codex); fi
+    if [ "$FORCE_AGENT_MCP" -eq 1 ]; then AGENT_ARGS+=(--force-agent-mcp); fi
+    rc=0
+    if node "${AGENT_ARGS[@]}"; then rc=0; else rc=$?; fi
+    if [ "$rc" -eq 2 ]; then
+        log warn "Claude Code / Codex configured with warnings (see output above)"
+    elif [ "$rc" -ne 0 ]; then
+        log warn "Claude Code / Codex integration failed (exit $rc)"
+    else
+        if [ "$WITH_OPENCODE" -eq 1 ]; then log ok "refreshed OpenCode /magi commands (absolute restart path)"; fi
+        if [ "$CLAUDE_DETECTED" -eq 1 ]; then
+            suffix=""
+            [ "$CLAUDE_CLI" -eq 0 ] && suffix=" (config only; claude CLI not detected)"
+            log ok "configured Claude Code (MCP + commands + skill)$suffix"
+        fi
+        if [ "$CODEX_DETECTED" -eq 1 ]; then
+            suffix=""
+            [ "$CODEX_CLI" -eq 0 ] && suffix=" (config only; codex CLI not detected)"
+            log ok "configured Codex CLI (MCP + prompts + skill)$suffix"
+        fi
+    fi
+else
+    log skip "OpenCode/Claude Code/Codex integrations skipped"
 fi
 
 # --- VS Code extension ------------------------------------------------------
@@ -283,10 +370,7 @@ cat <<EOF
 
 Next steps:
   1. Edit $ROOT/.env.local and set the three API keys.
-  2. Start the MCP server:
-       $ROOT/magi --transport stdio
-       $ROOT/magi --transport http --port 8765
-  3. Register it in OpenCode (~/.config/opencode/opencode.jsonc):
+  2. Register the MCP server in OpenCode (~/.config/opencode/opencode.jsonc):
 
      {
        "mcp": {
@@ -299,6 +383,10 @@ Next steps:
        }
      }
 
-  4. Optional slash commands: copy integrations/opencode/commands/magi
-     into ~/.config/opencode/commands/.
+  3. Restart OpenCode. The /magi-* slash commands are already installed.
+     Claude Code / Codex CLI were configured when detected.
+  4. Use /magi-consult, /magi-review and /magi-restart.
+     Standalone server commands:
+       $ROOT/magi --transport stdio
+       $ROOT/magi --transport http --port 8765
 EOF

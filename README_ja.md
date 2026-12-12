@@ -118,7 +118,10 @@ powershell -ExecutionPolicy Bypass -File .\magi-setup\magi-setup.ps1
 1. Node.js 20+ かどうかの確認
 2. `npm install`（依存関係の導入）と `npm run build`（ビルド）
 3. `.env.local` の作成（まだ無い場合。API キーは後で記入）
-4. OpenCode への登録（`mcp.servers.magi` の追加 + コマンド/スキルの配置）
+4. エージェント連携（検出時）:
+   OpenCode（`mcp.servers.magi` + コマンド/スキル）、
+   Claude Code（user-scope MCP + コマンド/スキル）、
+   Codex CLI（`config.toml` MCP + prompts/スキル）
 5. `magi.vsix` の VS Code への導入（`code` コマンドがある場合のみ）
 
 うまく行かないときは `--check`（Windows: `-Check`）を付けると、変更せずに
@@ -235,8 +238,9 @@ MCP対応エージェントでは、これらをJSONで手入力する必要は�
 **接続先と認証情報の保護**: プロファイルが `BASE_URL` または `API_KEY` の片方だけを
 定義する場合は拒否します。別エンドポイントへ変えるときも、同じ基底URLを使うときも、
 プロファイル専用のURLとキーを**必ず対**で設定してください。これにより、キーだけを
-誤って基底の別接続先へ送る事故を防ぎます。プロファイルの URL とキーは `.env.local` で
-直接設定してください（MCP経由のキー書き込みは従来どおり禁止）。
+誤って基底の別接続先へ送る事故を防ぎます。プロファイルの URL とキーは
+VS Code拡張のSecretStorage取り込みで設定してください
+（`.env.local` は秘密値の最終手段。MCP経由のキー書き込みは従来どおり禁止）。
 
 `MAGI_PROFILE` はMCPの既定値で、VS Code拡張や直接コアを呼ぶ既存の無指定処理は
 従来設定のままです。既存環境に未登録の `MAGI_PROFILE` が残っている場合は起動時に警告し、
@@ -245,7 +249,7 @@ MCP対応エージェントでは、これらをJSONで手入力する必要は�
 ### 2.4 課金なしで動作確認
 
 ```bash
-npm test             # オフラインテスト 248件
+npm test             # オフラインテスト 257件
 npm run mcp:smoke    # MCPプロトコル（stdio + HTTP）
 npm run mcp:security # HTTP認証 / Host / Origin / ボディ上限
 ```
@@ -262,7 +266,7 @@ code --install-extension magi-setup/magi.vsix   # または VS Code > 拡張機�
 
 # ソースから作り直す場合:
 npm run ext:package
-code --install-extension extension/magi-0.2.1.vsix
+code --install-extension extension/magi-0.3.0.vsix
 ```
 
 コマンド: 相談 / 立案 / 審査 / 否決チェック / APIキー設定 / `.env.local` 取り込み /
@@ -295,8 +299,9 @@ code --install-extension extension/magi-0.2.1.vsix
 ```
 
 スラッシュコマンド（`/magi-plan`、`/magi-review`、`/magi-consult`、
-`/magi-veto`、`/magi-config`、`/magi-doctor`）は
+`/magi-veto`、`/magi-config`、`/magi-doctor`、`/magi-transport`、`/magi-restart`）は
 [`integrations/opencode/commands/`](integrations/opencode/commands) に同梱してあります。
+`/magi-restart` はPIDとコマンドラインを照合してHTTPサーバーだけを安全に再起動します。
 `magi` フォルダを `~/.config/opencode/commands/` にコピーしてください。
 設定変更はライブで反映され、必要なら `/reload` を実行します。
 
@@ -344,8 +349,9 @@ Header: Authorization: Bearer <MAGI_MCP_TOKEN>
 ブラウザ由来のリクエスト（`Origin` ヘッダ付き）と、`Host` がループバックでない
 リクエストは拒否されます（DNSリバインディング対策）。本文は2MB、
 同時実行は4件までです。**HTTPでは `magi_config` の set/reload が既定で無効**です。
-共有HTTPクライアントから `.env.local` や他クライアントの既定プロファイルを書き換えないためで、
-どうしても必要な場合だけ `--allow-config-write` を明示してください。
+共有HTTPクライアントから `.env.local` や他クライアントの既定プロファイルを書き換えないためです。
+常駐サーバーに `--allow-config-write` を付ける運用はせず、設定変更が必要なときだけ
+`scripts/config-write.mjs` が一時的なループバックサーバーを起動し、変更後に停止します。
 
 ---
 
@@ -373,18 +379,19 @@ Header: Authorization: Bearer <MAGI_MCP_TOKEN>
 `magi_config` により、設定操作が会話の一部になります。どのハーネスでも同じです:
 
 - 「MAGIの設定を見せて」→ `magi_config {action:"show"}`
-- 「MELCHIORのモデルをXに変えて」→ `magi_config {action:"set", key:"MELCHIOR_MODEL", value:"X"}`
+- 「MELCHIORのモデルをXに変えて」→ `scripts\config-write.mjs --key MELCHIOR_MODEL --value X`
 
-ルール: 設定できるのは非機密キーのみ（`<UNIT>_MODEL`, `<UNIT>_BASE_URL`,
-`<UNIT>_MAX_TOKENS`, `<UNIT>_JSON_MODE`, `MAGI_ENV_FILE`, `MAGI_PROFILE`,
-`MAGI_PROFILES`）。変更は `.env.local` へ原子的に書き込まれ（コメント保持）、新しい呼び出しへ
-即時適用されます。`profile` 指定時はそのプロファイルへ、省略時は現在の既定プロファイルへ
-`<UNIT>_MODEL` などを展開します。基底へ書くには `target:"base"` を使います。
-`value:""` は削除です。URLは認証キーとのペア保護のため直接編集します。APIキーの**値**は
-model context経由では受け付けませんが、`value:""` による削除は安全に実行できます
-（プロファイルのURL/キーは対で削除）。設定は `.env.local` を直接編集するか、
-VS Code拡張のSecretStorage取り込みを使ってください。HTTPでは set/reload が
-既定で無効で、`--allow-config-write` を渡した場合だけ有効です。
+ルール: 設定変更は **`.env.local` を手で編集せず**、`scripts/config-write.mjs` を使います。
+このスクリプトは `127.0.0.1` の空きポートで一時サーバーを `--allow-config-write` 付きで起動し、
+`magi_config set` → `reload` → `show` の後に必ず停止します。常駐HTTPサーバーは
+書き込み無効のままです。変更は `.env.local` へ原子的に書き込まれ（コメント・改行・
+元の文字コードを保持）、新しい呼び出しへ即時適用されます。
+`profile` 指定時はそのプロファイルへ、省略時は現在の既定プロファイルへ
+`<UNIT>_MODEL` などを展開します。`--target` は `<UNIT>_*` 用で、`MAGI_PROFILE` には付けません。
+`--delete` / `value:""` は削除です。`<UNIT>_BASE_URL` と `<UNIT>_API_KEY` は
+一時サーバー経路では扱いません。APIキーの**値**は model context 経由では受け付けないため、
+VS Code拡張のSecretStorage取り込みを使ってください（`.env.local` の直接編集は最終手段）。
+HTTPの `set`/`reload` は既定で無効で、常駐サーバーに `--allow-config-write` を付けません。
 
 OpenCodeの設定ファイル変更はライブ反映です。新しいサーバーが現れない場合は
 `/reload` を実行します。
@@ -396,7 +403,8 @@ OpenCodeの設定ファイル変更はライブ反映です。新しいサーバ
 | コマンド | 動作 |
 |---|---|
 | `MAGI: MCPトランスポートを切替` | `magi.mcp.transport` を切替（stdio ↔ http）。httpならサーバー起動を提案、stdioへ戻すなら停止を提案 |
-| `MAGI: MCP HTTPサーバーを起動 / 停止` | `node dist/mcp/server.js --transport http` を **VS Code を閉じても生存する detached プロセス**として起動。稼働状態は `/healthz` で判定、stderr は拡張ストレージのログへ、**PID も記録**します。停止時は対象を照合してから kill します — コマンドラインが MAGI の `server.js` であるプロセス（または記録済み PID）だけを停止し、**同じポートにいた無関係なプロセスは拒否して停止しません**。サーバーは `magi.mcp.host` を明示変更しない限りループバックにバインドし（非ループバックには `MAGI_MCP_TOKEN` が必要）、実際のバインド先は起動時にログへ出力します。 |
+| `MAGI: MCP HTTPサーバーを起動 / 停止` | `node dist/mcp/server.js --transport http` を **VS Code を閉じても生存する detached プロセス**として起動。稼働状態は `/healthz` で判定、stderr は `~/.magi/logs/magi-http.err.log` へ、**PID も記録**します。停止時は対象を照合してから kill します — コマンドラインが MAGI の `server.js` であるプロセス（または記録済み PID）だけを停止し、**同じポートにいた無関係なプロセスは拒否して停止しません**。サーバーは `magi.mcp.host` を明示変更しない限りループバックにバインドし（非ループバックには `MAGI_MCP_TOKEN` が必要）、実際のバインド先は起動時にログへ出力します。 |
+| `MAGI: MCP HTTPサーバーを再起動` | 稼働中のサーバーを安全に停止し、停止完了を待ってから同じホスト・ポートで起動し直します。未稼働ならそのまま起動します。APIキー/URLの変更やサーバー設定の反映に使います。通常のプロファイル変更は一時サーバー方式 `scripts/config-write.mjs` を使い、この再起動は不要です。 |
 | `MAGI: MCP設定スニペットをコピー` | 貼り付け先を選択（OpenCode / Claude Desktop / Claude Code / Codex / HTTP URL）— 現在のトランスポートに応じた設定をクリップボードへコピー。設置先のJSONにそのまま貼り付け可能 |
 | `MAGI: MCP導入ガイドを開く` | 全ハーネス分の設定スニペットを一覧表示する設定風パネル。トランスポート切替ボタンと、ブロックごとのコピー button付き |
 | `MAGI: 審議パネルを開く` | サイドバーの審議ウィンドウへフォーカス |
@@ -407,6 +415,9 @@ OpenCodeの設定ファイル変更はライブ反映です。新しいサーバ
 **OpenCode** — `/magi-transport stdio|http`（`integrations/opencode/commands/` 同梱）:
 `opencode.jsonc` 内の `magi`（stdio）と `magi-http`（http）の `disabled` を入れ替え、
 `/reload` の実行を案内します。内蔵の `/mcps` パネルで接続/切断する方法もあります。
+APIキー/URLの変更後に常駐HTTPサーバーへ反映する場合は
+`/magi-restart`（または `npm run mcp:restart`）を使えます。通常のプロファイル変更は
+一時サーバー方式 `scripts/config-write.mjs` で完結し、この再起動は不要です。
 
 スニペットはどのハーネスからでも
 `magi_config {action:"snippet", key:"<target>", value:"<transport>"}` で取得できます。
@@ -438,15 +449,19 @@ OpenCodeの設定ファイル変更はライブ反映です。新しいサーバ
 | 取り返しのつかない操作のveto | `frontier` |
 | 指定なし | `MAGI_PROFILE`（既定） |
 
-**既定プロファイルを変える場合**は `.env.local` を編集します。
+**既定プロファイルを変える場合**も `.env.local` を手で編集せず、一時サーバー方式を使います。
 
-```dotenv
-MAGI_PROFILE=balanced
+```powershell
+node <repo>\scripts\config-write.mjs --key MAGI_PROFILE --value balanced
 ```
 
-変更後は常駐HTTPサーバーを再起動するか、stdio接続を `/reload` します。stdioでは
-`magi_config {action:"set", key:"MAGI_PROFILE", value:"balanced"}` も使えます。
-HTTPで設定変更も行う場合だけ `--allow-config-write` 付きで起動してください。
+このコマンドは `127.0.0.1` の空きポートで書き込み可能な一時サーバーを起動し、
+`magi_config set` → `reload` → `show` の後に停止します。常駐HTTPサーバーは
+書き込み無効のままです。変更後に `magi_config {action:"show"}` で
+`profile: balanced` を確認してください。常駐サーバーが自動反映しない場合だけ、
+`--allow-config-write` を付けずに `/magi-restart`（または `npm run mcp:restart`）で再起動します。
+stdio接続では `magi_config {action:"set", key:"MAGI_PROFILE", value:"balanced"}` も使えます。
+常駐HTTPサーバーに `--allow-config-write` を付ける運用はしません。
 
 **同梱スラッシュコマンドの制約**: `/magi-review` などのコマンドは、現在
 `--profile` を明示解析しません。確実にプロファイルを指定するには、自然文に
@@ -457,8 +472,10 @@ HTTPで設定変更も行う場合だけ `--allow-config-write` 付きで起動�
 
 - MCPエージェントを使わずHTTP APIを直接呼ぶ
 - エージェントがMAGIツールを選択しなかった
-- HTTPサーバーが読み取り専用で、`magi_config set/reload` を使う
-- APIキーの値を変更する（`.env.local` の直接編集かVS Code拡張のSecretStorageを使用）
+- HTTPサーバーが読み取り専用で、非機密設定を変更する
+  （`node <repo>\scripts\config-write.mjs --key MAGI_PROFILE --value balanced`。
+  常駐サーバーに `--allow-config-write` は付けない）
+- APIキーの値を変更する（VS Code拡張のSecretStorageを使用。`.env.local` の直接編集は最終手段）
 
 ### 3.3 使いどころ
 
@@ -503,7 +520,7 @@ HTTPで設定変更も行う場合だけ `--allow-config-write` 付きで起動�
 
 ```bash
 npm run build           # コア + dist/mcp のビルド
-npm test                # オフラインテスト 182件（コア）+ 66件（拡張）
+npm test                # オフラインテスト 191件（コア）+ 66件（拡張）
 npm run mcp:smoke       # プロトコル疎通（LLM呼び出しなし）
 npm run mcp:security    # HTTP認証 / Host / Origin / ボディ上限の検査
 npm run compress:bench  # 圧縮のメモリプロファイル（node --expose-gc）

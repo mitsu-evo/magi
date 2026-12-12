@@ -5,6 +5,8 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-12
+
 ### Added
 - Named MCP configuration profiles (`MAGI_PROFILES`, `MAGI_PROFILE` and
   `MAGI_PROFILE_<NAME>_<UNIT>_<FIELD>`), selectable per deliberation call with
@@ -14,6 +16,38 @@ This project follows [Semantic Versioning](https://semver.org/).
 - VS Code sidebar: a profile picker next to the mode picker. The selected
   profile drives config resolution, per-seat model lists, reasoning-effort
   support and the live-session metadata.
+- VS Code command `MAGI: MCP HTTPサーバーを再起動`: stops the verified MAGI
+  HTTP process, waits for the port to close, then starts it again. Also listed
+  in the status-bar menu.
+- OpenCode `/magi-restart` command and `npm run mcp:restart`: verify the
+  listener's command line, stop only the MAGI HTTP server, restart it detached
+  and wait for `/healthz`. Supports `--dry-run`, `--port`, `--host` and
+  `--allow-config-write`.
+- `scripts/config-write.mjs` and `npm run mcp:config-write`: one-shot config
+  writer. It starts a temporary loopback server with `--allow-config-write`,
+  runs `magi_config set` → `reload` → `show`, and always stops it. Resident
+  servers never need config-write mode.
+- Setup installers now verify and install the complete `/magi-*` command set
+  (8 commands including `/magi-restart`) and warn when a source command is
+  missing. `magi-setup.exe` was rebuilt from the updated PowerShell installer.
+- Setup now supports Claude Code and Codex CLI when detected (or forced with
+  `-WithClaudeCode`/`-WithCodex`): user-scope MCP configuration, command/prompt
+  copies, and skills. Claude uses `~/.claude.json`; Codex uses
+  `~/.codex/config.toml`, `~/.codex/prompts` and both documented skill scopes.
+
+### Security
+- Restart tooling uses exact command-line argument matching, platform-aware
+  case handling, loopback-only config-write mode, IPv6-safe health URLs,
+  explicit `lsof` failures, log rotation and failed-start cleanup.
+- Config writes preserve the original byte encoding of untouched `.env.local`
+  lines (CP932/Shift-JIS comments survive), use CRLF when the file uses it, and
+  reject API key values and profile-specific BASE_URL/API_KEY pairs. Profile
+  changes use the one-shot temporary server, not hand-editing `.env.local` and
+  not a resident `--allow-config-write` server.
+- Claude/Codex installers now require all source arguments, reject repository
+  roots, preserve config modes, use atomic writes, validate TOML structurally,
+  detect stale MCP entries, support `--force-agent-mcp`, and roll back directory
+  swaps on failure.
 - Extension icon (`magi_icon.png`): MAGI motif with three hexagon panels,
   shown in the Extensions view and Marketplace listing.
 - Activity bar icon redrawn as a monochrome three-hexagon triangle.

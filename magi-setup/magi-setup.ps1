@@ -25,6 +25,11 @@ param(
     $RepoUrl = 'https://github.com/mitsu-evo/magi.git',
     [switch]$Check,          # dry run: print actions, change nothing
     [switch]$NoOpenCode,     # skip OpenCode config/commands/skill
+    [switch]$NoClaudeCode,   # skip Claude Code config/commands/skill
+    [switch]$NoCodex,        # skip Codex CLI config/prompts/skill
+    [switch]$WithClaudeCode, # configure Claude Code even when not detected
+    [switch]$WithCodex,      # configure Codex CLI even when not detected
+    [switch]$ForceAgentMcp,  # replace stale Claude/Codex mcp server entries
     [switch]$SkipExtension,  # skip magi.vsix installation
     [switch]$ForceMcp,       # overwrite an existing mcp.servers.magi entry
     [switch]$NonInteractive
@@ -34,6 +39,8 @@ $ErrorActionPreference = 'Stop'
 if ($PSVersionTable.PSVersion.Major -ne 5) {
     throw "Run this with Windows PowerShell 5.1 (powershell.exe), not pwsh.exe."
 }
+if ($NoClaudeCode -and $WithClaudeCode) { throw "-NoClaudeCode and -WithClaudeCode cannot be used together." }
+if ($NoCodex -and $WithCodex) { throw "-NoCodex and -WithCodex cannot be used together." }
 if ($NonInteractive) { $env:MAGI_SETUP_NONINTERACTIVE = '1' }
 
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
@@ -95,12 +102,23 @@ else {
     Write-Log "checkout exists: $InstallDir (not updated; replace the folder to upgrade)" 'skip'
 }
 
+$claudeCli = [bool](Get-Command claude -ErrorAction SilentlyContinue)
+$codexCli = [bool](Get-Command codex -ErrorAction SilentlyContinue)
+$claudeDetected = (-not $NoClaudeCode) -and [bool]($WithClaudeCode -or $claudeCli -or (Test-Path (Join-Path $HOME '.claude')))
+$codexDetected = (-not $NoCodex) -and [bool]($WithCodex -or $codexCli -or (Test-Path (Join-Path $HOME '.codex')))
+
 if ($Check) {
     Write-Log "dry run: would run npm install + npm run build in $InstallDir" 'ok'
     if (-not (Test-Path (Join-Path $InstallDir '.env.local'))) {
         Write-Log "dry run: would create .env.local from .env.local.example" 'ok'
     }
-    Write-Log "dry run: would register mcp.servers.magi and copy commands/skills" 'ok'
+    Write-Log "dry run: would register mcp.servers.magi and install /magi-* commands (including /magi-restart) plus skills" 'ok'
+    if ($claudeDetected) {
+        Write-Log "dry run: would configure Claude Code MCP, commands and skill" 'ok'
+    }
+    if ($codexDetected) {
+        Write-Log "dry run: would configure Codex CLI MCP, prompts and skill" 'ok'
+    }
     $vsixPreview = Get-ChildItem $scriptDir -Filter '*.vsix' -File -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($vsixPreview) { Write-Log "dry run: would install extension $($vsixPreview.Name) when code CLI exists" 'ok' }
     Write-Log "magi-setup dry run done" 'ok'
@@ -237,13 +255,64 @@ else {
     }
 
     $cmdSrc = Join-Path $InstallDir 'integrations\opencode\commands\magi'
+    $magiCommands = @('consult', 'plan', 'review', 'veto', 'config', 'doctor', 'transport', 'restart')
     if (Test-Path $cmdSrc) {
-        Copy-WithBackup -Source $cmdSrc -Destination (Join-Path $ocDir 'commands\magi') -Label 'commands\magi (slash commands)'
+        foreach ($command in $magiCommands) {
+            if (-not (Test-Path (Join-Path $cmdSrc ($command + '.md')))) {
+                Write-Log "missing slash command source: $command.md (re-clone/update MAGI)" 'warn'
+            }
+        }
+        Copy-WithBackup -Source $cmdSrc -Destination (Join-Path $ocDir 'commands\magi') -Label ("commands\magi ({0} slash commands incl. /magi-restart)" -f $magiCommands.Count)
+    }
+    else {
+        Write-Log "commands\magi source not found: $cmdSrc" 'warn'
     }
     $skillSrc = Join-Path $InstallDir 'skill\magi'
     if (Test-Path $skillSrc) {
         Copy-WithBackup -Source $skillSrc -Destination (Join-Path $ocDir 'skills\magi') -Label 'skills\magi (agent skill)'
     }
+}
+
+# --- 4c. Claude Code / Codex CLI ------------------------------------------
+$opencodeCommands = -not $NoOpenCode
+if ($opencodeCommands -or $claudeDetected -or $codexDetected) {
+    $agentArgs = @(
+        (Join-Path $InstallDir 'scripts\install-agent-integrations.mjs'),
+        '--server', $serverJs,
+        '--commands', (Join-Path $InstallDir 'integrations\opencode\commands\magi'),
+        '--skill', (Join-Path $InstallDir 'skill\magi'),
+        '--stamp', $stamp
+    )
+    if ($opencodeCommands) { $agentArgs += '--opencode' }
+    if ($claudeDetected) { $agentArgs += '--claude' }
+    if ($codexDetected) { $agentArgs += '--codex' }
+    if ($ForceAgentMcp) { $agentArgs += '--force-agent-mcp' }
+    Push-Location $InstallDir
+    try {
+        $agentOutput = & node @agentArgs 2>&1
+        $agentExit = $LASTEXITCODE
+        if ($agentExit -eq 2) {
+            Write-Log ("Claude Code / Codex configured with warnings: " + (($agentOutput | Out-String).Trim())) 'warn'
+        }
+        elseif ($agentExit -ne 0) {
+            Write-Log ("Claude Code / Codex integration failed: " + (($agentOutput | Out-String).Trim())) 'warn'
+        }
+        else {
+            if ($opencodeCommands) { Write-Log "refreshed OpenCode /magi commands (absolute restart path)" 'ok' }
+            if ($claudeDetected) {
+                $suffix = if ($claudeCli) { '' } else { ' (config only; claude CLI not detected)' }
+                Write-Log ("configured Claude Code (MCP + commands + skill)$suffix") 'ok'
+            }
+            if ($codexDetected) {
+                $suffix = if ($codexCli) { '' } else { ' (config only; codex CLI not detected)' }
+                Write-Log ("configured Codex CLI (MCP + prompts + skill)$suffix") 'ok'
+            }
+        }
+    }
+    finally { Pop-Location }
+}
+else {
+    Write-Log "OpenCode/Claude Code/Codex integrations skipped" 'skip'
 }
 
 # --- 5. VS Code extension (magi.vsix next to this script) ------------------
@@ -277,5 +346,7 @@ Write-Log "" 'info'
 Write-Log "MAGI is ready." 'ok'
 Write-Log "  1. Edit $envFile and set the three API keys." 'info'
 Write-Log "  2. Restart OpenCode; the 'magi' MCP server registers from $ocConfig" 'info'
-Write-Log "  3. Try the /magi-consult /magi-review commands (after restart)" 'info'
+if ($claudeDetected) { Write-Log "     Claude Code was configured (~/.claude.json, commands/magi, skills/magi)" 'info' }
+if ($codexDetected) { Write-Log "     Codex CLI was configured (~/.codex/config.toml, prompts, skills)" 'info' }
+Write-Log "  3. Try /magi-consult, /magi-review and /magi-restart (after restart)" 'info'
 Write-Log "Done. log: $logFile" 'ok'

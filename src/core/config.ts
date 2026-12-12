@@ -520,7 +520,51 @@ function resolveWriteTarget(path: string): { target: string; stat?: fs.Stats } {
   return { target, stat };
 }
 
-function atomicWriteEnvFile(path: string, text: string): void {
+type EnvLine = { text: string; encoding: "latin1" | "utf8" };
+
+/**
+ * Read .env.local without assuming UTF-8. Untouched lines are kept as the
+ * original bytes (latin1 round-trip) so CP932/Shift-JIS comments survive a
+ * config write; only the KEY=VALUE lines we change are written as UTF-8.
+ */
+function readEnvLines(path: string): { lines: EnvLine[]; eol: string; bom: boolean } {
+  if (!fs.existsSync(path)) {
+    return { lines: [], eol: "\n", bom: false };
+  }
+  const buf = fs.readFileSync(path);
+  const bom = buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf;
+  const body = bom ? buf.subarray(3) : buf;
+  const raw = body.toString("latin1");
+  const eol = raw.includes("\r\n") ? "\r\n" : "\n";
+  const lines = raw.split(/\r\n|\n/);
+  if (lines.length > 0 && lines[lines.length - 1] === "") {
+    lines.pop();
+  }
+  return {
+    lines: lines.map((text) => ({ text, encoding: "latin1" })),
+    eol,
+    bom,
+  };
+}
+
+function serializeEnvLines(lines: EnvLine[], eol: string, bom: boolean): Buffer {
+  const parts: Buffer[] = [];
+  if (bom) {
+    parts.push(Buffer.from([0xef, 0xbb, 0xbf]));
+  }
+  lines.forEach((line, index) => {
+    if (index > 0) {
+      parts.push(Buffer.from(eol, "latin1"));
+    }
+    parts.push(Buffer.from(line.text, line.encoding));
+  });
+  if (lines.length > 0) {
+    parts.push(Buffer.from(eol, "latin1"));
+  }
+  return Buffer.concat(parts);
+}
+
+function atomicWriteEnvFile(path: string, data: Buffer): void {
   const { target, stat } = resolveWriteTarget(path);
 
   cleanupStaleEnvTemps(target);
@@ -532,7 +576,7 @@ function atomicWriteEnvFile(path: string, text: string): void {
   try {
     // Create the secret-bearing temporary file as owner-only from the start.
     fd = fs.openSync(temp, "wx", 0o600);
-    fs.writeFileSync(fd, text, "utf-8");
+    fs.writeFileSync(fd, data);
     fs.fsyncSync(fd);
     fs.closeSync(fd);
     fd = undefined;
@@ -577,9 +621,17 @@ function atomicWriteEnvFile(path: string, text: string): void {
   }
 }
 
-function envFileKeys(text: string): Set<string> {
+function envFileKeys(path: string): Set<string> {
   const keys = new Set<string>();
-  for (const line of text.split(/\r?\n/)) {
+  if (!fs.existsSync(path)) {
+    return keys;
+  }
+  const buf = fs.readFileSync(path);
+  const body =
+    buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf
+      ? buf.subarray(3)
+      : buf;
+  for (const line of body.toString("latin1").split(/\r\n|\n|\r/)) {
     const match = line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=/);
     if (match) {
       keys.add(match[1]!);
@@ -654,11 +706,12 @@ function withEnvFileLock<T>(path: string, run: () => T): T {
 
 /**
  * Updates specific KEY=VALUE entries in a .env file while preserving every
- * other line (comments, ordering, blank lines). Missing keys are appended.
+ * other line (comments, ordering, blank lines, and the original byte encoding
+ * of untouched lines). Missing keys are appended.
  *
  * API keys are rejected on purpose: they must not travel through model
- * context. Point users at .env.local editing or the VS Code extension's
- * SecretStorage import instead.
+ * context. Point users at the VS Code extension's SecretStorage import (the
+ * only secret-bearing path) instead.
  */
 export function updateEnvFileKeys(
   path: string,
@@ -682,25 +735,24 @@ export function updateEnvFileKeys(
   if (secretKeys.length > 0) {
     throw new Error(
       `refusing to write secret key(s) via this path: ${secretKeys.join(", ")}. ` +
-        "Edit .env.local directly or use the VS Code extension's SecretStorage import.",
+        "Use the VS Code extension's SecretStorage import for secret values.",
     );
   }
 
   return withEnvFileLock(path, () => {
-    const text = fs.existsSync(path) ? fs.readFileSync(path, "utf-8") : "";
-    const lines = text.length === 0 ? [] : text.split(/\r?\n/);
+    const { lines, eol, bom } = readEnvLines(path);
     const seen = new Set<string>();
     const changed = new Set<string>();
-    const out: string[] = [];
+    const out: EnvLine[] = [];
 
     for (const line of lines) {
-      const match = line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/);
+      const match = line.text.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/);
       if (match && entries[match[1]!] !== undefined) {
         const key = match[1]!;
         if (match[2] !== entries[key]) {
           changed.add(key);
         }
-        out.push(`${key}=${entries[key]}`);
+        out.push({ text: `${key}=${entries[key]}`, encoding: "utf8" });
         seen.add(key);
       } else {
         out.push(line);
@@ -708,19 +760,19 @@ export function updateEnvFileKeys(
     }
     // Drop trailing blank lines before appending, so new keys sit flush at the
     // end instead of after stray empty lines.
-    while (out.length > 0 && out[out.length - 1]!.trim() === "") {
+    while (out.length > 0 && out[out.length - 1]!.text.trim() === "") {
       out.pop();
     }
     for (const [key, value] of Object.entries(entries)) {
       if (!seen.has(key)) {
-        out.push(`${key}=${value}`);
+        out.push({ text: `${key}=${value}`, encoding: "utf8" });
         changed.add(key);
       }
     }
     if (changed.size === 0) {
       return { changed: [] };
     }
-    atomicWriteEnvFile(path, out.join("\n") + "\n");
+    atomicWriteEnvFile(path, serializeEnvLines(out, eol, bom));
     return { changed: keys.filter((key) => changed.has(key)) };
   });
 }
@@ -740,23 +792,21 @@ export function removeEnvFileKeys(path: string, keys: string[]): { removed: stri
     return { removed: [] };
   }
   return withEnvFileLock(path, () => {
-    const text = fs.readFileSync(path, "utf-8");
-    const existing = envFileKeys(text);
+    const existing = envFileKeys(path);
     const removed = keys.filter((key) => existing.has(key));
     if (removed.length === 0) {
       return { removed: [] };
     }
     const targets = new Set(removed);
-    const out = text
-      .split(/\r?\n/)
-      .filter((line) => {
-        const match = line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=/);
-        return !(match && targets.has(match[1]!));
-      });
-    while (out.length > 0 && out[out.length - 1]!.trim() === "") {
+    const { lines, eol, bom } = readEnvLines(path);
+    const out = lines.filter((line) => {
+      const match = line.text.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=/);
+      return !(match && targets.has(match[1]!));
+    });
+    while (out.length > 0 && out[out.length - 1]!.text.trim() === "") {
       out.pop();
     }
-    atomicWriteEnvFile(path, out.join("\n") + (out.length > 0 ? "\n" : ""));
+    atomicWriteEnvFile(path, serializeEnvLines(out, eol, bom));
     return { removed };
   });
 }

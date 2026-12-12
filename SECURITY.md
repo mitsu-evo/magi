@@ -42,6 +42,21 @@ classes of risk follow from that:
 | Concurrency | At most 4 in-flight requests; further requests get 503 + `Retry-After`. |
 | Shutdown | New requests are refused and in-flight work is drained. |
 
+### Config writes (one-shot only)
+
+- The resident HTTP MCP server is **never** started with `--allow-config-write`.
+  Config writes through it stay fail-closed.
+- `scripts/config-write.mjs` starts a **temporary** server on `127.0.0.1` with a
+  free ephemeral port and `--allow-config-write`, performs
+  `magi_config set` → `reload` → `show`, and stops the server in `finally`.
+  No write-enabled listener is left behind.
+- The script accepts only non-secret, non-endpoint keys (`MAGI_PROFILE`,
+  `<UNIT>_MODEL`, `<UNIT>_MAX_TOKENS`, `<UNIT>_JSON_MODE`). API key values and
+  profile-specific `BASE_URL`/`API_KEY` pairs remain outside this path (VS Code
+  SecretStorage import, or `.env.local` as the last resort).
+- `.env.local` is written atomically and untouched lines keep their original
+  bytes/encoding (CP932 comments survive).
+
 ### 3. Model output as data
 
 Model replies are untrusted input. JSON extraction is fail-closed: the first

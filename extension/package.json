@@ -2,7 +2,7 @@
   "name": "magi",
   "displayName": "MAGI",
   "description": "Three LLM advisors, one verdict: consult, plan, review and veto from the command palette.",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "publisher": "mitsu-evo",
   "license": "MIT",
   "repository": {
@@ -10,7 +10,13 @@
     "url": "https://github.com/mitsu-evo/magi.git",
     "directory": "extension"
   },
-  "keywords": ["magi", "llm", "review", "multi-agent", "code-review"],
+  "keywords": [
+    "magi",
+    "llm",
+    "review",
+    "multi-agent",
+    "code-review"
+  ],
   "engines": {
     "vscode": "^1.90.0"
   },
@@ -42,10 +48,22 @@
       ]
     },
     "menus": {
-      "view/title": [
+      "editor/context": [
         {
-          "command": "magi.openLive",
-          "group": "navigation"
+          "command": "magi.consult",
+          "group": "MAGI@1"
+        },
+        {
+          "command": "magi.plan",
+          "group": "MAGI@2"
+        },
+        {
+          "command": "magi.review",
+          "group": "MAGI@3"
+        },
+        {
+          "command": "magi.veto",
+          "group": "MAGI@4"
         }
       ]
     },
@@ -116,6 +134,11 @@
         "category": "MAGI"
       },
       {
+        "command": "magi.mcp.restartServer",
+        "title": "MAGI: MCP HTTPサーバーを再起動",
+        "category": "MAGI"
+      },
+      {
         "command": "magi.mcp.copyConfig",
         "title": "MAGI: MCP設定スニペットをコピー",
         "category": "MAGI"
@@ -148,26 +171,6 @@
         "when": "editorTextFocus"
       }
     ],
-    "menus": {
-      "editor/context": [
-        {
-          "command": "magi.consult",
-          "group": "MAGI@1"
-        },
-        {
-          "command": "magi.plan",
-          "group": "MAGI@2"
-        },
-        {
-          "command": "magi.review",
-          "group": "MAGI@3"
-        },
-        {
-          "command": "magi.veto",
-          "group": "MAGI@4"
-        }
-      ]
-    },
     "configuration": {
       "title": "MAGI",
       "properties": {
@@ -202,7 +205,11 @@
         },
         "magi.reviewMinSeverity": {
           "type": "string",
-          "enum": ["low", "medium", "high"],
+          "enum": [
+            "low",
+            "medium",
+            "high"
+          ],
           "default": "low",
           "description": "審査レポートに表示する最低severity（それより低い指摘を非表示にする）"
         },
@@ -220,7 +227,10 @@
         },
         "magi.mcp.transport": {
           "type": "string",
-          "enum": ["stdio", "http"],
+          "enum": [
+            "stdio",
+            "http"
+          ],
           "default": "stdio",
           "description": "設定スニペット生成とサーバー起動に使うトランスポート"
         },
@@ -292,14 +302,27 @@
           "scope": "machine",
           "markdownDescription": "CASPER のAPIキー。`machine` スコープのため Settings Sync では同期されません。より安全な SecretStorage を使う場合は空欄のまま `MAGI: APIキーを設定` を実行"
         },
-        "magi.reasoningEffort": {          "type": "string",
-          "enum": ["default", "minimal", "low", "medium", "high", "max"],
+        "magi.reasoningEffort": {
+          "type": "string",
+          "enum": [
+            "default",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "max"
+          ],
           "default": "default",
           "markdownDescription": "各モデルへ送る推論強度（`reasoning_effort`）の初期値。サイドバーでモデルごとに変更できます。**出力トークン上限ではありません**（上限は各モデルの maxTokens 設定）。`max` は `high` として送信されます。"
         },
         "magi.reasoning": {
           "type": "string",
-          "enum": ["low", "medium", "high", "max"],
+          "enum": [
+            "low",
+            "medium",
+            "high",
+            "max"
+          ],
           "default": "high",
           "deprecationMessage": "廃止: 出力トークン上限として扱われていました。新しい magi.reasoningEffort を使ってください。",
           "markdownDescription": "**廃止**: 以前は出力トークン上限でした。現在は使用されず、推論強度としても読み込まれません。`magi.reasoningEffort` を設定してください。"

@@ -610,7 +610,7 @@ function registerConfigTool(server: McpServer, options: ToolServerOptions): void
             return errorResult(
               new Error(
                 `refusing to write secret key "${normalized}" via model context. ` +
-                  "Use value:\"\" to delete it, or edit .env.local directly.",
+                  "Use value:\"\" to delete it, or set the value with the VS Code extension's SecretStorage import.",
               ),
             );
           }
@@ -658,7 +658,7 @@ function registerConfigTool(server: McpServer, options: ToolServerOptions): void
             const keyKey = profileConfigKey(writeProfile, unit, "API_KEY");
             return errorResult(
               new Error(
-                "profile BASE_URL is not configurable here; add this pair directly to .env.local:\n" +
+                "profile BASE_URL is not configurable here; add this pair with the VS Code SecretStorage import (or .env.local for the secret value):\n" +
                   `${urlKey}=https://provider.example/v1\n${keyKey}=<your-api-key>`,
               ),
             );
@@ -847,7 +847,7 @@ function registerConfigTool(server: McpServer, options: ToolServerOptions): void
         const originInfo = configOrigins(options, effectiveProfile);
         return textResult({
           envFilePath: runtime?.envFilePath ?? defaultEnvFile(),
-          note: "APIキーの値は表示しない。変更は set（非機密）か .env.local の直接編集で行う。",
+          note: "APIキーの値は表示しない。非機密設定は set（HTTPは一時サーバー方式 config-write）で変更し、.env.local を直接編集しない。APIキー値は VS Code の SecretStorage 取り込みを使う。",
           ...profileMetadata(options, effectiveProfile),
           ...describeConfig(configs, originInfo.origins),
           ...(originInfo.error ? { sourcesError: originInfo.error } : {}),

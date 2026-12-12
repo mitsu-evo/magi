@@ -95,6 +95,32 @@ describe("magi_config tool", () => {
     }
   });
 
+  it("preserves non-UTF8 (CP932) comments and CRLF when writing", async () => {
+    const file = path.join(os.tmpdir(), `magi-config-cp932-${Date.now()}.env`);
+    const cp932Comment = Buffer.from([0x93, 0xfa, 0x96, 0x7b]); // 日本 (Shift-JIS)
+    const original = Buffer.concat([
+      Buffer.from("MELCHIOR_MODEL=old\r\n# ", "latin1"),
+      cp932Comment,
+      Buffer.from("\r\n", "latin1"),
+    ]);
+    fs.writeFileSync(file, original);
+    try {
+      const connected = await createConnected(file);
+      const payload = await callTool(connected, "magi_config", {
+        action: "set",
+        key: "MELCHIOR_MODEL",
+        value: "new-model",
+      });
+      expect(payload.changed).toContain("MELCHIOR_MODEL");
+      const bytes = fs.readFileSync(file);
+      expect(bytes.includes(cp932Comment)).toBe(true);
+      expect(bytes.includes(Buffer.from("MELCHIOR_MODEL=new-model", "latin1"))).toBe(true);
+      expect(bytes.includes(Buffer.from("\r\n", "latin1"))).toBe(true);
+    } finally {
+      if (fs.existsSync(file)) fs.unlinkSync(file);
+    }
+  });
+
   it("refuses to write API keys through model context", async () => {
     const file = path.join(os.tmpdir(), `magi-config-${Date.now()}.env`);
     try {
